@@ -2,168 +2,236 @@
 
 **Open-source, local-first AI-powered social media management and content intelligence platform.**
 
-TrendPulse AI aims to help creators, developers, founders, professionals, and businesses discover emerging trends, research topics, create high-quality content, manage social media workflows, and understand content performance.
+TrendPulse AI aims to help creators, developers, founders, professionals, and businesses discover emerging trends, research topics, create high-quality content, manage social media workflows, and understand content performance — running locally without requiring a paid AI API for core workflows.
 
-The goal is to build a free-to-use, extensible platform that can run locally or be self-hosted, without requiring a paid AI API for its core local workflows.
-
-> **Project status:** Early development — Phase 1 (Foundation and Architecture).
-
-Some features described below are planned and are not yet implemented.
+> **Project status:** Early development — **Phase 1: Foundation and Architecture** (`v0.1.0`, initial foundation commit `a15e2da`). Task 8 documentation is in review. Most end-user features are planned and not yet implemented.
 
 ---
 
-## Vision
+## Implemented vs. Planned
 
-Build an intelligent social media workspace that combines:
+### Implemented (Phase 1 Foundation)
+- **Configuration:** Central `Settings` loaded from environment variables or `.env` via Pydantic Settings (`src/trendpulse/core/config.py`).
+- **Database foundation:** URL-configurable SQLAlchemy 2.x engine factory (SQLite default), declarative `Base`, `SessionLocal`, and FastAPI `get_db()` session dependency (`src/trendpulse/database/`).
+- **Common schemas & enums:** Reusable Pydantic 2.x `ContentItem` and `Source` models plus `ContentCategory`, `ContentType`, and `SourceType` enums (`src/trendpulse/models/`).
+- **Logging:** Centralized standard-library logging with console output, rotating file logs under `data/logs/`, duplicate-handler protection, and pattern-based secret redaction (`src/trendpulse/core/logging.py`).
+- **FastAPI foundation:** Application factory (`create_app()`), startup/shutdown `lifespan` logging, safe `500` error handling, `GET /api/health`, and `GET /api/info` (`src/trendpulse/api/`).
+- **LLM provider abstraction:** Provider-independent `LLMProvider` interface and lazy local `OllamaProvider` adapter (`src/trendpulse/providers/llm/`).
+- **Developer tooling:** Pytest test suite, Ruff linting/formatting rules (`pyproject.toml`), `.env.example`, and `.gitignore`.
 
-- Trend discovery and monitoring.
-- Research and fact verification.
-- AI-assisted content creation.
-- Editorial-quality visual generation.
-- Social media planning and management.
-- Community interaction assistance.
-- Performance analytics.
+For module-level implementation details, error mappings, and internal design notes, see [docs/phase-1-architecture.md](docs/phase-1-architecture.md).
 
-TrendPulse AI should provide useful automation while keeping users in control of their content and publishing decisions.
-
-## Planned Features
-
-### 1. Multi-source Trend Discovery
-- Discover technology news, AI breakthroughs, research papers, GitHub repositories, product launches, developer tools, and startup updates.
-- Support sources such as GitHub, Hugging Face, arXiv, Reddit, Hacker News, RSS feeds, and public technology blogs.
-- Deduplicate related stories from multiple sources.
-- Track source links and publication dates.
-
-### 2. Trend Intelligence
-- Evaluate freshness, popularity, growth, relevance, and source corroboration.
-- Identify emerging topics and recurring discussions.
-- Generate daily trend reports and weekly summaries.
-- Allow users to customize their interests.
-
-### 3. Research and Fact Verification
-- Research selected topics using available sources.
-- Extract important claims and supporting evidence.
-- Preserve original source links.
-- Identify unsupported claims and uncertainty.
-- Reduce fabricated information in generated content.
-
-### 4. AI Content Creation
-- Generate LinkedIn posts, X threads, captions, newsletters, and other formats.
-- Support different writing styles and audience types.
-- Maintain reusable brand voice profiles.
-- Repurpose content across platforms.
-- Provide editing and approval workflows.
-
-### 5. Editorial Visual Engine
-- Create professional social media graphics and carousel slides.
-- Support reusable design templates.
-- Generate layouts using HTML, CSS, SVG, and image-processing tools.
-- Prioritize typography, readability, consistency, and source attribution.
-
-### 6. Social Media Management
-- Manage content calendars and drafts.
-- Support platform integrations where officially permitted.
-- Assist with comments, replies, and message classification.
-- Require user approval by default before publishing.
-
-### 7. Analytics and Improvement
-- Track available reach, impressions, engagement, and other platform metrics.
-- Compare content performance.
-- Identify successful topics and formats.
-- Recommend improvements based on available data.
+### Planned (Not Yet Implemented)
+- **Phase 2 — Multi-source discovery:** Collectors for GitHub, Hugging Face, arXiv, Reddit, Hacker News, RSS feeds, and public blogs, plus deduplication.
+- **Phase 3 — Trend intelligence:** Scoring, emerging topic detection, and trend reports.
+- **Phase 4 — Research & fact verification:** Claim extraction, evidence tracking, and uncertainty checks.
+- **Phase 5 — Content strategy & generation:** Brand voice profiles, LinkedIn/X/newsletter generation, and editing workflows.
+- **Phase 6 — Editorial visual engine:** Reusable HTML/CSS/SVG templates and carousel/graphic rendering.
+- **Phase 7 — Dashboard & approvals:** React + TypeScript frontend, content calendar, and approval UI.
+- **Phase 8 — Publishing & community management:** Officially permitted platform integrations with user approval by default.
+- **Phase 9 — Analytics & improvement:** Metrics tracking and performance comparisons.
+- **Phase 10 — Open-source release:** Final license, packaging, and release preparation.
 
 ---
 
 ## Technology Stack
 
-| Area | Planned technology |
-|---|---|
-| Programming language | Python |
-| Backend API | FastAPI |
-| Data validation | Pydantic |
-| Database | SQLite initially, PostgreSQL later |
-| ORM | SQLAlchemy |
-| Local AI | Ollama |
-| AI integration | Provider abstraction |
-| Frontend | React + TypeScript |
-| Testing | Pytest |
-| Code quality | Ruff |
-| Configuration | Pydantic Settings |
+| Area | Technology | Status |
+|---|---|---|
+| Language | Python `>=3.13` | Implemented |
+| Backend API | FastAPI + Uvicorn | Implemented |
+| Validation & Settings | Pydantic 2.x + Pydantic Settings | Implemented |
+| ORM | SQLAlchemy 2.x | Implemented |
+| Database | SQLite (default) | Implemented |
+| Future database option | PostgreSQL (via URL configuration) | Planned (not yet verified) |
+| Local AI | Ollama (`ollama` SDK + `httpx`) | Adapter implemented (no API route yet) |
+| Frontend | React + TypeScript | Planned |
+| Testing & Code Quality | Pytest + Ruff | Implemented |
 
-The stack may evolve as the project develops.
+Runtime and dev dependencies are declared in [pyproject.toml](pyproject.toml).
 
-## Architecture
+---
 
-TrendPulse AI follows a modular monolith architecture.
+## Getting Started (Windows PowerShell)
 
-```text
-TrendPulse AI
-│
-├── API Layer
-│   └── FastAPI routes
-│
-├── Core
-│   ├── Configuration
-│   ├── Logging
-│   └── Shared utilities
-│
-├── Database
-│   ├── Connections
-│   ├── Models
-│   └── Repositories
-│
-├── Providers
-│   └── LLM integrations
-│
-├── Collectors
-│   └── External data sources
-│
-├── Agents
-│   ├── Research
-│   ├── Trend analysis
-│   └── Content intelligence
-│
-├── Content
-│   ├── Strategy
-│   ├── Generation
-│   └── Quality checks
-│
-├── Design
-│   └── Visual generation
-│
-├── Publishing
-│   └── Platform integrations
-│
-└── Analytics
-    └── Performance analysis
+### Requirements
+- **Python 3.13** or newer
+- **Git**
+- **Ollama** (optional for running tests; required only when calling a local Ollama server)
+
+### 1. Clone and enter the repository
+
+```powershell
+git clone <repository-url>
+cd TrendPulse-AI
 ```
+
+### 2. Create and activate a virtual environment
+
+```powershell
+py -3.13 -m venv venv
+.\venv\Scripts\Activate.ps1
+```
+
+If PowerShell blocks script activation for your user account, allow local scripts once:
+
+```powershell
+Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+```
+
+### 3. Install dependencies
+
+```powershell
+python -m pip install --upgrade pip
+python -m pip install -e ".[dev]"
+```
+
+This installs the core packages (`fastapi`, `uvicorn[standard]`, `pydantic`, `pydantic-settings`, `sqlalchemy`, `ollama`, `httpx`, `python-dotenv`) and development tools (`pytest`, `ruff`).
+
+### 4. Configure environment variables
+
+Copy the example file and edit it if you want non-default values:
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Never commit `.env` or real credentials. `.gitignore` already excludes `.env` and `.env.*` while keeping `.env.example` tracked.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `APP_NAME` | `TrendPulse AI` | Application display name and FastAPI title. |
+| `APP_ENV` | `development` | Environment label returned by `GET /api/info`. |
+| `DEBUG` | `true` | App debug flag. Note: FastAPI runs with `debug=False` so unexpected HTTP errors do not leak tracebacks. |
+| `DATA_DIR` | `./data` | Base directory for local runtime data (logs are written to `<DATA_DIR>/logs/`). |
+| `DATABASE_URL` | `sqlite:///./data/trendpulse.db` | SQLAlchemy database URL. SQLite is the current default; PostgreSQL is planned and not yet verified. |
+| `OLLAMA_BASE_URL` | `http://localhost:11434` | Local Ollama server base URL. |
+| `OLLAMA_MODEL` | `gemma3:1b` | Default Ollama model name. |
+| `LOG_LEVEL` | `INFO` | Logging level (`DEBUG`, `INFO`, `WARNING`, `WARN`, `ERROR`, `CRITICAL`). |
+
+Environment variable names are case-insensitive, and unrecognized extra variables are ignored. Note that `OllamaProvider`'s request timeout (`30.0` seconds) is currently a Python constructor default, not an environment variable.
+
+### 5. Set up Ollama (Optional for Local AI)
+
+Once Ollama is installed locally:
+
+```powershell
+ollama --version
+ollama pull gemma3:1b
+ollama list
+```
+
+Ensure Ollama is serving at `http://localhost:11434` (or update `OLLAMA_BASE_URL` in `.env`). To use a different local model, pull it with Ollama and update `OLLAMA_MODEL` in `.env`.
+
+Important notes:
+- TrendPulse AI **never** downloads or pulls models automatically.
+- Automated tests use mocks and do **not** require Ollama to be running.
+- There are no `/api/llm/*` HTTP endpoints yet; the Ollama adapter is currently a Python foundation module.
+
+---
+
+## Running the FastAPI Application
+
+With the virtual environment activated:
+
+```powershell
+uvicorn trendpulse.api.app:app --reload
+```
+
+Or without activating the environment:
+
+```powershell
+.\venv\Scripts\uvicorn.exe trendpulse.api.app:app --reload
+```
+
+On startup, the application initializes logging and writes rotating logs to `data/logs/trendpulse.log`. Press `Ctrl+C` in PowerShell to stop the server.
+
+### Implemented API Endpoints
+
+| Method | Path | Purpose | Example `200 OK` Response |
+|---|---|---|---|
+| `GET` | `/api/health` | Lightweight liveness check (no DB or Ollama calls) | `{"status": "ok"}` |
+| `GET` | `/api/info` | Application name, environment, and version (`pyproject.toml`) | `{"app_name": "TrendPulse AI", "environment": "development", "version": "0.1.0"}` |
+
+If an unexpected server error occurs, the API returns HTTP `500` with a generic body:
+
+```json
+{"detail": "Internal server error."}
+```
+
+Quick check in a second PowerShell window while the server is running:
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8000/api/health
+Invoke-RestMethod http://127.0.0.1:8000/api/info
+```
+
+Interactive OpenAPI documentation provided by FastAPI while running:
+- Swagger UI: `http://127.0.0.1:8000/docs`
+- ReDoc: `http://127.0.0.1:8000/redoc`
+- OpenAPI JSON: `http://127.0.0.1:8000/openapi.json`
+
+---
+
+## Testing and Code Quality
+
+Run these commands from the repository root (with `venv` activated, or prefix with `.\venv\Scripts\`):
+
+```powershell
+pytest -v
+ruff check .
+ruff format --check .
+```
+
+To auto-format files with Ruff:
+
+```powershell
+ruff format .
+```
+
+- All tests use mocks, in-memory SQLite, or temporary directories (`tmp_path`), so they do not require a live Ollama server and do not write files into `data/`.
+- At the end of Task 7, the last reported run had 68 passing tests; always re-run `pytest -v` to verify the current state of your working tree.
+
+---
 
 ## Project Structure
 
 ```text
 TrendPulse-AI/
-│
-├── src/
-│   └── trendpulse/
-│       ├── api/
-│       │   └── routes/
-│       ├── core/
-│       ├── models/
-│       ├── database/
-│       ├── providers/
-│       │   └── llm/
-│       ├── collectors/
-│       ├── agents/
-│       ├── content/
-│       ├── design/
-│       ├── publishing/
-│       └── analytics/
-│
-├── tests/
-├── scripts/
-├── data/
 ├── docs/
-│
+│   └── phase-1-architecture.md   # Phase 1 technical reference
+├── src/trendpulse/
+│   ├── api/
+│   │   ├── app.py                # FastAPI factory, lifespan, error handler
+│   │   └── routes/
+│   │       └── health.py         # /api/health and /api/info
+│   ├── core/
+│   │   ├── config.py             # Pydantic Settings configuration
+│   │   └── logging.py            # Logging setup & secret redaction
+│   ├── database/
+│   │   ├── base.py               # SQLAlchemy 2.x DeclarativeBase
+│   │   └── session.py            # Engine factory, SessionLocal, get_db()
+│   ├── models/
+│   │   ├── enums.py              # ContentCategory, ContentType, SourceType
+│   │   └── schemas.py            # ContentItem and Source Pydantic schemas
+│   ├── providers/
+│   │   └── llm/
+│   │       ├── base.py           # LLMProvider ABC, schemas, exceptions
+│   │       └── ollama.py         # Local OllamaProvider adapter
+│   ├── agents/                   # Planned (empty locally)
+│   ├── analytics/                # Planned (empty locally)
+│   ├── collectors/               # Planned (empty locally)
+│   ├── content/                  # Planned (empty locally)
+│   ├── design/                   # Planned (empty locally)
+│   ├── publishing/               # Planned (empty locally)
+├── tests/
+│   ├── test_api.py
+│   ├── test_database.py
+│   ├── test_llm_provider.py
+│   ├── test_logging.py
+│   └── test_models.py
+├── scripts/                      # Planned (empty locally)
+├── data/                         # Runtime DB and logs (ignored by Git)
 ├── .env.example
 ├── .gitignore
 ├── AGENTS.md
@@ -171,58 +239,15 @@ TrendPulse-AI/
 └── README.md
 ```
 
-## Getting Started
+Empty directories are not tracked by Git yet and represent planned modules.
 
-### Requirements
-
-- Python 3.13 or compatible supported Python version.
-- Git.
-- Ollama for local AI functionality.
-- An AI model supported by your available hardware.
-
-### 1. Clone the repository
-
-```bash
-git clone <repository-url>
-cd TrendPulse-AI
-```
-
-### 2. Create a virtual environment
-
-```powershell
-py -3.13 -m venv venv
-```
-
-### 3. Activate the environment
-
-```powershell
-.\venv\Scripts\Activate.ps1
-```
-
-### 4. Install dependencies
-
-```powershell
-python -m pip install --upgrade pip
-python -m pip install -e ".[dev]"
-```
-
-### 5. Configure environment variables
-
-Copy `.env.example` to `.env` and update the settings when required.
-
-### 6. Run tests
-
-```powershell
-pytest -v
-```
-
-Further application startup instructions will be added when the API implementation is ready.
+---
 
 ## Development Roadmap
 
 | Phase | Description | Status |
 |---|---|---|
-| 1 | Foundation and architecture | In progress |
+| 1 | Foundation and architecture | In progress (Task 8 documentation) |
 | 2 | Multi-source discovery | Planned |
 | 3 | Trend intelligence | Planned |
 | 4 | Research and fact verification | Planned |
@@ -233,30 +258,31 @@ Further application startup instructions will be added when the API implementati
 | 9 | Analytics and improvement | Planned |
 | 10 | Open-source release | Planned |
 
+---
+
 ## Project Principles
 
-1. **Open source:** Build a transparent and extensible project.
-2. **Free core functionality:** Support local and self-hosted usage without mandatory paid AI services.
+1. **Open source:** Build a transparent, extensible platform.
+2. **Free core functionality:** Support local and self-hosted workflows without mandatory paid AI APIs.
 3. **Privacy first:** Keep credentials and local data under user control.
-4. **Provider independence:** Avoid locking the project to a single AI provider.
+4. **Provider independence:** Avoid coupling core logic to a single AI provider.
 5. **Human control:** Keep publishing approval with the user by default.
 6. **Evidence-based content:** Preserve source references and avoid fabricated claims.
 7. **Modular architecture:** Keep components independently testable and replaceable.
-8. **Responsible integrations:** Respect external platforms' API policies, permissions, rate limits, and terms.
+8. **Responsible integrations:** Respect platform API policies, permissions, rate limits, and terms.
 
-External platforms may impose their own access restrictions, quotas, or fees.
+---
 
 ## Contributing
 
-Contributions, bug reports, feature requests, documentation improvements, and testing are welcome.
+Contributions, bug reports, documentation improvements, and tests are welcome.
 
 Before contributing:
-
-- Read `AGENTS.md`.
-- Follow the existing architecture.
-- Add tests for new functionality.
-- Run the test suite before submitting changes.
-- Document new dependencies and configuration requirements.
+1. Read [AGENTS.md](AGENTS.md) for architecture, coding, security, and workflow rules.
+2. Follow the workflow: **Inspect → Plan → Implement → Test → Review**.
+3. Keep changes focused and add Pytest tests for new behavior.
+4. Run `pytest -v`, `ruff check .`, and `ruff format --check .` before proposing commits.
+5. Never commit `.env`, credentials, virtual environments, generated databases, logs, or caches.
 
 ## License
 
