@@ -1,4 +1,4 @@
-"""Reusable string enums for TrendPulse AI content and source schemas."""
+"""Reusable string enums for FOMO Labs content and source schemas."""
 
 from enum import StrEnum
 

@@ -1,17 +1,17 @@
-"""Centralized logging configuration for TrendPulse AI."""
+"""Centralized logging configuration for FOMO Labs."""
 
 import logging
 import re
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from trendpulse.core.config import settings
+from fomo_labs.core.config import settings
 
-APP_LOGGER_NAME = "trendpulse"
-CONSOLE_HANDLER_NAME = "trendpulse_console"
-FILE_HANDLER_NAME = "trendpulse_file"
+APP_LOGGER_NAME = "fomo_labs"
+CONSOLE_HANDLER_NAME = "fomo_labs_console"
+FILE_HANDLER_NAME = "fomo_labs_file"
 
-LOG_FILENAME = "trendpulse.log"
+LOG_FILENAME = "fomo_labs.log"
 LOG_FORMAT = "%(asctime)s | %(levelname)-8s | %(name)s | %(message)s"
 LOG_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 
@@ -71,7 +71,7 @@ def _resolve_log_level(log_level: str | int | None) -> int:
 
 
 def _remove_managed_handlers(logger: logging.Logger) -> None:
-    """Remove and close previously attached TrendPulse managed handlers."""
+    """Remove and close previously attached FOMO Labs managed handlers."""
     managed_names = {CONSOLE_HANDLER_NAME, FILE_HANDLER_NAME}
     for handler in list(logger.handlers):
         if handler.name in managed_names:
@@ -87,7 +87,7 @@ def configure_logging(
     max_bytes: int = DEFAULT_MAX_BYTES,
     backup_count: int = DEFAULT_BACKUP_COUNT,
 ) -> logging.Logger:
-    """Configure console and rotating file logging for the ``trendpulse`` logger.
+    """Configure console and rotating file logging for the ``fomo_labs`` logger.
 
     Calling this function more than once replaces previously managed handlers so
     duplicate log lines are never emitted.
@@ -102,7 +102,7 @@ def configure_logging(
         backup_count: Number of rotated backup log files to keep.
 
     Returns:
-        The configured base ``trendpulse`` logger.
+        The configured base ``fomo_labs`` logger.
 
     Raises:
         ValueError: If ``log_level``, ``log_filename``, ``max_bytes``, or
@@ -155,10 +155,10 @@ def configure_logging(
 
 
 def get_logger(name: str) -> logging.Logger:
-    """Return a logger under the ``trendpulse`` namespace.
+    """Return a logger under the ``fomo_labs`` namespace.
 
     Accepts either a short module name (e.g. ``"collectors.rss"``) or a full
-    namespace name (e.g. ``"trendpulse.collectors.rss"``).
+    namespace name (e.g. ``"fomo_labs.collectors.rss"``).
     """
     cleaned = name.strip()
     if not cleaned:

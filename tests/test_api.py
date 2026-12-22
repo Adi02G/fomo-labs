@@ -1,4 +1,4 @@
-"""Tests for the TrendPulse AI FastAPI application foundation."""
+"""Tests for the FOMO Labs FastAPI application foundation."""
 
 import logging
 import tomllib
@@ -9,11 +9,11 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from trendpulse.api import app as default_app
-from trendpulse.api import create_app
-from trendpulse.api.routes.health import get_app_version
-from trendpulse.core.config import settings
-from trendpulse.core.logging import (
+from fomo_labs.api import app as default_app
+from fomo_labs.api import create_app
+from fomo_labs.api.routes.health import get_app_version
+from fomo_labs.core.config import settings
+from fomo_labs.core.logging import (
     APP_LOGGER_NAME,
     CONSOLE_HANDLER_NAME,
     FILE_HANDLER_NAME,
@@ -71,7 +71,7 @@ def test_info_endpoint_returns_settings_and_pyproject_version(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """GET /api/info should return app name, environment, and pyproject version."""
-    monkeypatch.setattr(settings, "app_name", "TrendPulse AI Test")
+    monkeypatch.setattr(settings, "app_name", "FOMO Labs Test")
     monkeypatch.setattr(settings, "app_env", "testing")
     expected_version = _pyproject_version()
 
@@ -81,7 +81,7 @@ def test_info_endpoint_returns_settings_and_pyproject_version(
 
     assert response.status_code == 200
     assert response.json() == {
-        "app_name": "TrendPulse AI Test",
+        "app_name": "FOMO Labs Test",
         "environment": "testing",
         "version": expected_version,
     }
@@ -127,8 +127,8 @@ def test_lifespan_configures_logging_without_duplicate_handlers(
     assert len(managed) == 2
 
     log_content = (tmp_path / "logs" / LOG_FILENAME).read_text(encoding="utf-8")
-    assert "Starting TrendPulse AI" in log_content
-    assert "Shutting down TrendPulse AI" in log_content
+    assert "Starting FOMO Labs" in log_content
+    assert "Shutting down FOMO Labs" in log_content
 
 
 def test_unhandled_exception_returns_generic_500_and_logs_diagnostics(

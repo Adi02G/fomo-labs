@@ -9,9 +9,9 @@ from typing import Literal
 from fastapi import APIRouter
 from pydantic import BaseModel
 
-from trendpulse.core.config import settings
+from fomo_labs.core.config import settings
 
-PACKAGE_NAME = "trendpulse"
+PACKAGE_NAME = "fomo-labs"
 FALLBACK_VERSION = "0.0.0"
 
 router = APIRouter(tags=["system"])

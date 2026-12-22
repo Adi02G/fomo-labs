@@ -9,15 +9,15 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
-from trendpulse.core.config import settings
-from trendpulse.database import (
+from fomo_labs.core.config import settings
+from fomo_labs.database import (
     Base,
     SessionLocal,
     create_database_engine,
     engine,
     get_db,
 )
-from trendpulse.database import session as db_session_module
+from fomo_labs.database import session as db_session_module
 
 
 def test_default_engine_uses_settings_database_url() -> None:
@@ -93,7 +93,7 @@ def test_sqlite_engine_sets_fastapi_connect_args_and_foreign_keys() -> None:
 def test_postgresql_engine_skips_sqlite_specific_configuration() -> None:
     """Non-SQLite engines should not receive SQLite connect_args or listeners."""
     mock_engine = MagicMock()
-    postgres_url = "postgresql+psycopg://user:password@localhost:5432/trendpulse"
+    postgres_url = "postgresql+psycopg://user:password@localhost:5432/fomo_labs"
 
     with (
         patch.object(

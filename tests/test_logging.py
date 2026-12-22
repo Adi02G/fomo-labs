@@ -1,4 +1,4 @@
-"""Tests for TrendPulse AI centralized logging configuration."""
+"""Tests for FOMO Labs centralized logging configuration."""
 
 import logging
 from collections.abc import Generator
@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from trendpulse.core.config import settings
-from trendpulse.core.logging import (
+from fomo_labs.core.config import settings
+from fomo_labs.core.logging import (
     APP_LOGGER_NAME,
     CONSOLE_HANDLER_NAME,
     DEFAULT_BACKUP_COUNT,
@@ -22,7 +22,7 @@ from trendpulse.core.logging import (
 
 
 @pytest.fixture(autouse=True)
-def _cleanup_trendpulse_logger() -> Generator[None]:
+def _cleanup_fomo_labs_logger() -> Generator[None]:
     """Ensure managed handlers are closed and removed after every test."""
     logger = logging.getLogger(APP_LOGGER_NAME)
     original_level = logger.level
@@ -85,18 +85,18 @@ def test_configure_logging_writes_readable_console_and_file_output(
 ) -> None:
     """Log output should contain timestamp, level, logger name, and message."""
     configure_logging(log_level="INFO", log_dir=tmp_path)
-    module_logger = logging.getLogger("trendpulse.sample_module")
+    module_logger = logging.getLogger("fomo_labs.sample_module")
 
     module_logger.debug("This debug message should be ignored.")
-    module_logger.info("TrendPulse logging initialized.")
+    module_logger.info("FOMO Labs logging initialized.")
 
     captured = capsys.readouterr()
     log_file_content = (tmp_path / LOG_FILENAME).read_text(encoding="utf-8")
 
     for output in (captured.err, log_file_content):
         assert "INFO" in output
-        assert "trendpulse.sample_module" in output
-        assert "TrendPulse logging initialized." in output
+        assert "fomo_labs.sample_module" in output
+        assert "FOMO Labs logging initialized." in output
         assert "This debug message should be ignored." not in output
 
 
@@ -148,12 +148,12 @@ def test_repeated_configuration_does_not_duplicate_handlers(
 def test_get_logger_namespace_and_reuse() -> None:
     """get_logger should normalize names and reuse standard logging instances."""
     short_logger = get_logger("collectors.rss")
-    full_logger = get_logger("trendpulse.collectors.rss")
-    stdlib_logger = logging.getLogger("trendpulse.collectors.rss")
+    full_logger = get_logger("fomo_labs.collectors.rss")
+    stdlib_logger = logging.getLogger("fomo_labs.collectors.rss")
 
     assert short_logger is full_logger
     assert full_logger is stdlib_logger
-    assert get_logger("trendpulse") is logging.getLogger(APP_LOGGER_NAME)
+    assert get_logger("fomo_labs") is logging.getLogger(APP_LOGGER_NAME)
 
     with pytest.raises(ValueError, match="Logger name must not be empty"):
         get_logger("   ")

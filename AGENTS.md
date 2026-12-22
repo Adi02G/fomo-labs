@@ -1,8 +1,8 @@
-# TrendPulse AI — AI Agent Instructions
+# FOMO Labs — AI Agent Instructions
 
 ## 1. Project Identity
 
-You are contributing to TrendPulse AI, an open-source, local-first AI-powered social media management and content intelligence platform.
+You are contributing to FOMO Labs, an open-source, local-first AI-powered social media management and content intelligence platform.
 
 The long-term objective is to build a complete system for:
 
@@ -101,7 +101,7 @@ Use Pydantic 2.x conventions.
 
 ## 6. Configuration and Secrets
 
-- Read application settings through `trendpulse.core.config`.
+- Read application settings through `fomo_labs.core.config`.
 - Use `.env.example` to document environment variables.
 - Never commit `.env` or credentials.
 - Never print secrets in logs.
@@ -248,4 +248,4 @@ When working with the project owner:
 
 **Understand first. Plan second. Implement third. Test fourth. Explain the result.**
 
-Maintain the long-term vision of TrendPulse AI without sacrificing code quality, security, simplicity, or user control.
+Maintain the long-term vision of FOMO Labs without sacrificing code quality, security, simplicity, or user control.

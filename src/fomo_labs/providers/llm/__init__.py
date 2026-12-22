@@ -1,6 +1,6 @@
-"""LLM provider abstraction and implementations for TrendPulse AI."""
+"""LLM provider abstraction and implementations for FOMO Labs."""
 
-from trendpulse.providers.llm.base import (
+from fomo_labs.providers.llm.base import (
     LLMConnectionError,
     LLMMessage,
     LLMModelNotFoundError,
@@ -11,7 +11,7 @@ from trendpulse.providers.llm.base import (
     LLMResponseError,
     LLMTimeoutError,
 )
-from trendpulse.providers.llm.ollama import OllamaProvider
+from fomo_labs.providers.llm.ollama import OllamaProvider
 
 __all__ = [
     "LLMConnectionError",

@@ -1,4 +1,4 @@
-"""FastAPI application factory and ASGI entry point for TrendPulse AI."""
+"""FastAPI application factory and ASGI entry point for FOMO Labs."""
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -6,10 +6,10 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from trendpulse.api.routes.health import get_app_version
-from trendpulse.api.routes.health import router as health_router
-from trendpulse.core.config import settings
-from trendpulse.core.logging import configure_logging, get_logger
+from fomo_labs.api.routes.health import get_app_version
+from fomo_labs.api.routes.health import router as health_router
+from fomo_labs.core.config import settings
+from fomo_labs.core.logging import configure_logging, get_logger
 
 API_PREFIX = "/api"
 GENERIC_ERROR_DETAIL = "Internal server error."

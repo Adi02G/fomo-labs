@@ -1,4 +1,4 @@
-"""Tests for TrendPulse AI common Pydantic 2.x schemas and enums."""
+"""Tests for FOMO Labs common Pydantic 2.x schemas and enums."""
 
 import json
 from datetime import UTC, datetime, timedelta, timezone
@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from trendpulse.models import (
+from fomo_labs.models import (
     ContentCategory,
     ContentItem,
     ContentType,

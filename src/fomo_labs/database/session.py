@@ -8,7 +8,7 @@ from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.orm import Session, sessionmaker
 
-from trendpulse.core.config import settings
+from fomo_labs.core.config import settings
 
 
 def _is_sqlite_url(url: URL) -> bool:

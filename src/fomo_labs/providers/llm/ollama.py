@@ -1,4 +1,4 @@
-"""Local Ollama implementation of the TrendPulse AI LLMProvider interface."""
+"""Local Ollama implementation of the FOMO Labs LLMProvider interface."""
 
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -6,9 +6,9 @@ from typing import Any
 import httpx
 import ollama
 
-from trendpulse.core.config import settings
-from trendpulse.core.logging import get_logger
-from trendpulse.providers.llm.base import (
+from fomo_labs.core.config import settings
+from fomo_labs.core.logging import get_logger
+from fomo_labs.providers.llm.base import (
     LLMConnectionError,
     LLMModelNotFoundError,
     LLMProvider,

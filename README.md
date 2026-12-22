@@ -1,8 +1,8 @@
-# TrendPulse AI
+# FOMO Labs
 
 **Open-source, local-first AI-powered social media management and content intelligence platform.**
 
-TrendPulse AI aims to help creators, developers, founders, professionals, and businesses discover emerging trends, research topics, create high-quality content, manage social media workflows, and understand content performance — running locally without requiring a paid AI API for core workflows.
+FOMO Labs aims to help creators, developers, founders, professionals, and businesses discover emerging trends, research topics, create high-quality content, manage social media workflows, and understand content performance — running locally without requiring a paid AI API for core workflows.
 
 > **Project status:** Early development — **Phase 1: Foundation and Architecture** (`v0.1.0`, initial foundation commit `a15e2da`). Task 8 documentation is in review. Most end-user features are planned and not yet implemented.
 
@@ -11,12 +11,12 @@ TrendPulse AI aims to help creators, developers, founders, professionals, and bu
 ## Implemented vs. Planned
 
 ### Implemented (Phase 1 Foundation)
-- **Configuration:** Central `Settings` loaded from environment variables or `.env` via Pydantic Settings (`src/trendpulse/core/config.py`).
-- **Database foundation:** URL-configurable SQLAlchemy 2.x engine factory (SQLite default), declarative `Base`, `SessionLocal`, and FastAPI `get_db()` session dependency (`src/trendpulse/database/`).
-- **Common schemas & enums:** Reusable Pydantic 2.x `ContentItem` and `Source` models plus `ContentCategory`, `ContentType`, and `SourceType` enums (`src/trendpulse/models/`).
-- **Logging:** Centralized standard-library logging with console output, rotating file logs under `data/logs/`, duplicate-handler protection, and pattern-based secret redaction (`src/trendpulse/core/logging.py`).
-- **FastAPI foundation:** Application factory (`create_app()`), startup/shutdown `lifespan` logging, safe `500` error handling, `GET /api/health`, and `GET /api/info` (`src/trendpulse/api/`).
-- **LLM provider abstraction:** Provider-independent `LLMProvider` interface and lazy local `OllamaProvider` adapter (`src/trendpulse/providers/llm/`).
+- **Configuration:** Central `Settings` loaded from environment variables or `.env` via Pydantic Settings (`src/fomo_labs/core/config.py`).
+- **Database foundation:** URL-configurable SQLAlchemy 2.x engine factory (SQLite default), declarative `Base`, `SessionLocal`, and FastAPI `get_db()` session dependency (`src/fomo_labs/database/`).
+- **Common schemas & enums:** Reusable Pydantic 2.x `ContentItem` and `Source` models plus `ContentCategory`, `ContentType`, and `SourceType` enums (`src/fomo_labs/models/`).
+- **Logging:** Centralized standard-library logging with console output, rotating file logs under `data/logs/`, duplicate-handler protection, and pattern-based secret redaction (`src/fomo_labs/core/logging.py`).
+- **FastAPI foundation:** Application factory (`create_app()`), startup/shutdown `lifespan` logging, safe `500` error handling, `GET /api/health`, and `GET /api/info` (`src/fomo_labs/api/`).
+- **LLM provider abstraction:** Provider-independent `LLMProvider` interface and lazy local `OllamaProvider` adapter (`src/fomo_labs/providers/llm/`).
 - **Developer tooling:** Pytest test suite, Ruff linting/formatting rules (`pyproject.toml`), `.env.example`, and `.gitignore`.
 
 For module-level implementation details, error mappings, and internal design notes, see [docs/phase-1-architecture.md](docs/phase-1-architecture.md).
@@ -63,7 +63,7 @@ Runtime and dev dependencies are declared in [pyproject.toml](pyproject.toml).
 
 ```powershell
 git clone <repository-url>
-cd TrendPulse-AI
+cd fomo-labs
 ```
 
 ### 2. Create and activate a virtual environment
@@ -100,11 +100,11 @@ Never commit `.env` or real credentials. `.gitignore` already excludes `.env` an
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `APP_NAME` | `TrendPulse AI` | Application display name and FastAPI title. |
+| `APP_NAME` | `FOMO Labs` | Application display name and FastAPI title. |
 | `APP_ENV` | `development` | Environment label returned by `GET /api/info`. |
 | `DEBUG` | `true` | App debug flag. Note: FastAPI runs with `debug=False` so unexpected HTTP errors do not leak tracebacks. |
 | `DATA_DIR` | `./data` | Base directory for local runtime data (logs are written to `<DATA_DIR>/logs/`). |
-| `DATABASE_URL` | `sqlite:///./data/trendpulse.db` | SQLAlchemy database URL. SQLite is the current default; PostgreSQL is planned and not yet verified. |
+| `DATABASE_URL` | `sqlite:///./data/fomo_labs.db` | SQLAlchemy database URL. SQLite is the current default; PostgreSQL is planned and not yet verified. |
 | `OLLAMA_BASE_URL` | `http://localhost:11434` | Local Ollama server base URL. |
 | `OLLAMA_MODEL` | `gemma3:1b` | Default Ollama model name. |
 | `LOG_LEVEL` | `INFO` | Logging level (`DEBUG`, `INFO`, `WARNING`, `WARN`, `ERROR`, `CRITICAL`). |
@@ -124,7 +124,7 @@ ollama list
 Ensure Ollama is serving at `http://localhost:11434` (or update `OLLAMA_BASE_URL` in `.env`). To use a different local model, pull it with Ollama and update `OLLAMA_MODEL` in `.env`.
 
 Important notes:
-- TrendPulse AI **never** downloads or pulls models automatically.
+- FOMO Labs **never** downloads or pulls models automatically.
 - Automated tests use mocks and do **not** require Ollama to be running.
 - There are no `/api/llm/*` HTTP endpoints yet; the Ollama adapter is currently a Python foundation module.
 
@@ -135,23 +135,23 @@ Important notes:
 With the virtual environment activated:
 
 ```powershell
-uvicorn trendpulse.api.app:app --reload
+uvicorn fomo_labs.api.app:app --reload
 ```
 
 Or without activating the environment:
 
 ```powershell
-.\venv\Scripts\uvicorn.exe trendpulse.api.app:app --reload
+.\venv\Scripts\uvicorn.exe fomo_labs.api.app:app --reload
 ```
 
-On startup, the application initializes logging and writes rotating logs to `data/logs/trendpulse.log`. Press `Ctrl+C` in PowerShell to stop the server.
+On startup, the application initializes logging and writes rotating logs to `data/logs/fomo_labs.log`. Press `Ctrl+C` in PowerShell to stop the server.
 
 ### Implemented API Endpoints
 
 | Method | Path | Purpose | Example `200 OK` Response |
 |---|---|---|---|
 | `GET` | `/api/health` | Lightweight liveness check (no DB or Ollama calls) | `{"status": "ok"}` |
-| `GET` | `/api/info` | Application name, environment, and version (`pyproject.toml`) | `{"app_name": "TrendPulse AI", "environment": "development", "version": "0.1.0"}` |
+| `GET` | `/api/info` | Application name, environment, and version (`pyproject.toml`) | `{"app_name": "FOMO Labs", "environment": "development", "version": "0.1.0"}` |
 
 If an unexpected server error occurs, the API returns HTTP `500` with a generic body:
 
@@ -197,10 +197,10 @@ ruff format .
 ## Project Structure
 
 ```text
-TrendPulse-AI/
+fomo-labs/
 ├── docs/
 │   └── phase-1-architecture.md   # Phase 1 technical reference
-├── src/trendpulse/
+├── src/fomo_labs/
 │   ├── api/
 │   │   ├── app.py                # FastAPI factory, lifespan, error handler
 │   │   └── routes/
@@ -290,4 +290,4 @@ The project license has not yet been finalized. A license will be added before t
 
 ---
 
-**TrendPulse AI — Discover trends. Understand ideas. Create better content.**
+**FOMO Labs — Discover trends. Understand ideas. Create better content.**

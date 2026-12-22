@@ -1,7 +1,7 @@
-"""Database foundation exports for TrendPulse AI."""
+"""Database foundation exports for FOMO Labs."""
 
-from trendpulse.database.base import Base
-from trendpulse.database.session import (
+from fomo_labs.database.base import Base
+from fomo_labs.database.session import (
     SessionLocal,
     create_database_engine,
     engine,

@@ -58,7 +58,7 @@ class LLMResponse(BaseModel):
 
 
 class LLMProvider(ABC):
-    """Abstract interface decoupling TrendPulse AI from specific LLM backends."""
+    """Abstract interface decoupling FOMO Labs from specific LLM backends."""
 
     @abstractmethod
     def generate(self, request: LLMRequest) -> LLMResponse:

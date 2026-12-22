@@ -6,12 +6,12 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     """Central application configuration."""
 
-    app_name: str = "TrendPulse AI"
+    app_name: str = "FOMO Labs"
     app_env: str = "development"
     debug: bool = True
 
     data_dir: Path = Path("./data")
-    database_url: str = "sqlite:///./data/trendpulse.db"
+    database_url: str = "sqlite:///./data/fomo_labs.db"
 
     ollama_base_url: str = "http://localhost:11434"
     ollama_model: str = "gemma3:1b"

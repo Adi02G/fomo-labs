@@ -3,7 +3,7 @@ requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "trendpulse"
+name = "fomo-labs"
 version = "0.1.0"
 description = "Open-source, local-first AI-powered social media management and content intelligence platform."
 readme = "README.md"

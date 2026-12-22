@@ -1,6 +1,6 @@
 # Phase 1 Architecture Reference
 
-This document summarizes the **implemented** Phase 1 foundation modules in `src/trendpulse/` (`v0.1.0`, initial foundation commit `a15e2da`). For installation, environment variables, and getting-started commands, see [README.md](../README.md).
+This document summarizes the **implemented** Phase 1 foundation modules in `src/fomo_labs/` (`v0.1.0`, initial foundation commit `a15e2da`). For installation, environment variables, and getting-started commands, see [README.md](../README.md).
 
 > **Scope note:** Only Phase 1 foundation components exist today. Collectors, agents, content pipelines, visual generation, publishing, analytics, and the frontend dashboard are planned for Phases 2–10.
 
@@ -10,11 +10,11 @@ This document summarizes the **implemented** Phase 1 foundation modules in `src/
 
 | Package | Responsibility | Key Exports |
 |---|---|---|
-| `trendpulse.core` | Configuration and logging | `Settings`, `settings`, `configure_logging`, `get_logger` |
-| `trendpulse.database` | SQLAlchemy 2.x engine and sessions | `Base`, `create_database_engine`, `engine`, `SessionLocal`, `get_db` |
-| `trendpulse.models` | Domain Pydantic 2.x schemas & enums | `ContentItem`, `Source`, `ContentCategory`, `ContentType`, `SourceType` |
-| `trendpulse.api` | FastAPI app factory and routes | `app`, `create_app`, `health_router` |
-| `trendpulse.providers.llm` | Provider-independent LLM interface & Ollama adapter | `LLMProvider`, `OllamaProvider`, request/response models, exception types |
+| `fomo_labs.core` | Configuration and logging | `Settings`, `settings`, `configure_logging`, `get_logger` |
+| `fomo_labs.database` | SQLAlchemy 2.x engine and sessions | `Base`, `create_database_engine`, `engine`, `SessionLocal`, `get_db` |
+| `fomo_labs.models` | Domain Pydantic 2.x schemas & enums | `ContentItem`, `Source`, `ContentCategory`, `ContentType`, `SourceType` |
+| `fomo_labs.api` | FastAPI app factory and routes | `app`, `create_app`, `health_router` |
+| `fomo_labs.providers.llm` | Provider-independent LLM interface & Ollama adapter | `LLMProvider`, `OllamaProvider`, request/response models, exception types |
 
 ### Dependency Direction
 
@@ -29,7 +29,7 @@ models (standalone Pydantic 2.x schemas — no SQLAlchemy imports)
 
 ---
 
-## 1. Configuration (`src/trendpulse/core/config.py`)
+## 1. Configuration (`src/fomo_labs/core/config.py`)
 
 - `Settings` subclasses `pydantic_settings.BaseSettings` and loads from `.env` (UTF-8), with `case_sensitive=False` and `extra="ignore"`.
 - A shared `settings = Settings()` instance is imported by other foundation modules.
@@ -37,22 +37,22 @@ models (standalone Pydantic 2.x schemas — no SQLAlchemy imports)
 
 ---
 
-## 2. Logging (`src/trendpulse/core/logging.py`)
+## 2. Logging (`src/fomo_labs/core/logging.py`)
 
 - Uses Python's standard library only (`logging`, `logging.handlers.RotatingFileHandler`, `pathlib`, `re`).
 - `configure_logging(...)` is **not** called at import time; it runs explicitly or via the FastAPI `lifespan`.
-- Managed handlers attached to the `"trendpulse"` logger (with `propagate = False`):
-  - `trendpulse_console`: `logging.StreamHandler`
-  - `trendpulse_file`: UTF-8 `RotatingFileHandler` defaulting to `settings.data_dir / "logs" / "trendpulse.log"`, `DEFAULT_MAX_BYTES = 5 * 1024 * 1024` (5 MiB), and `DEFAULT_BACKUP_COUNT = 5`.
+- Managed handlers attached to the `"fomo_labs"` logger (with `propagate = False`):
+  - `fomo_labs_console`: `logging.StreamHandler`
+  - `fomo_labs_file`: UTF-8 `RotatingFileHandler` defaulting to `settings.data_dir / "logs" / "fomo_labs.log"`, `DEFAULT_MAX_BYTES = 5 * 1024 * 1024` (5 MiB), and `DEFAULT_BACKUP_COUNT = 5`.
 - Calling `configure_logging()` repeatedly closes and removes previously managed handlers before attaching new ones, preventing duplicate log lines and open file-handle leaks.
 - `LOG_FORMAT`: `%(asctime)s | %(levelname)-8s | %(name)s | %(message)s` with date format `%Y-%m-%d %H:%M:%S`.
 - `LOG_LEVEL` validation accepts `DEBUG`, `INFO`, `WARNING`, `WARN`, `ERROR`, `CRITICAL` (case-insensitive) or valid integers (booleans rejected). Invalid `max_bytes`, `backup_count`, or path-like `log_filename` values raise `ValueError`.
 - `SensitiveDataFilter` calls `redact_sensitive_text()` to replace common secret patterns (`password`, `passwd`, `pwd`, `secret`, `client_secret`, `api_key`, `apikey`, `access_token`, `auth_token`, `refresh_token`, `token`, `Bearer ...`, and URL credentials `://user:pass@`) with `[REDACTED]`.
-- `get_logger(name)` normalizes names into the `trendpulse.<module>` namespace and reuses standard `logging.getLogger(...)` instances.
+- `get_logger(name)` normalizes names into the `fomo_labs.<module>` namespace and reuses standard `logging.getLogger(...)` instances.
 
 ---
 
-## 3. Database Foundation (`src/trendpulse/database/`)
+## 3. Database Foundation (`src/fomo_labs/database/`)
 
 - `base.py` defines `Base(DeclarativeBase)` using SQLAlchemy 2.x conventions.
 - `session.py`:
@@ -68,9 +68,9 @@ models (standalone Pydantic 2.x schemas — no SQLAlchemy imports)
 
 ---
 
-## 4. Common Pydantic Schemas (`src/trendpulse/models/`)
+## 4. Common Pydantic Schemas (`src/fomo_labs/models/`)
 
-Schemas are completely independent of SQLAlchemy while enabling `from_attributes=True` and `str_strip_whitespace=True` via `_TrendPulseSchema`.
+Schemas are completely independent of SQLAlchemy while enabling `from_attributes=True` and `str_strip_whitespace=True` via `_FomoLabsSchema`.
 
 - **Enums (`enums.py`, all `enum.StrEnum`):**
   - `ContentCategory`: `ai`, `machine_learning`, `research`, `software_engineering`, `developer_tools`, `startups`, `product_launch`, `open_source`, `other`.
@@ -83,22 +83,22 @@ Schemas are completely independent of SQLAlchemy while enabling `from_attributes
 
 ---
 
-## 5. FastAPI Application (`src/trendpulse/api/`)
+## 5. FastAPI Application (`src/fomo_labs/api/`)
 
 - `app.py`:
   - `create_app()` builds a `FastAPI` instance with `title=settings.app_name`, `version=get_app_version()`, and `debug=False` so Starlette's `ServerErrorMiddleware` never bypasses our custom handler to expose tracebacks.
   - `_lifespan()` calls `configure_logging()` on startup and logs startup/shutdown events via `get_logger("api.app")`.
   - `_register_exception_handlers()` catches unhandled `Exception` instances, logs `Unhandled <Type> while handling <METHOD> <PATH>` with `exc_info=exc` (omitting query strings, headers, and bodies), and returns HTTP `500` with `{"detail": "Internal server error."}`.
   - `_register_routes()` mounts `health_router` under `API_PREFIX = "/api"`.
-  - Module-level `app = create_app()` is the ASGI entry point (`uvicorn trendpulse.api.app:app --reload`).
+  - Module-level `app = create_app()` is the ASGI entry point (`uvicorn fomo_labs.api.app:app --reload`).
 - `routes/health.py`:
-  - `get_app_version()` reads `[project].version` from `pyproject.toml` via `tomllib`, falling back to `importlib.metadata.version("trendpulse")` and then `"0.0.0"`.
+  - `get_app_version()` reads `[project].version` from `pyproject.toml` via `tomllib`, falling back to `importlib.metadata.version("fomo-labs")` and then `"0.0.0"`.
   - `GET /api/health` returns `HealthResponse(status="ok")` with no database or external calls.
   - `GET /api/info` returns `AppInfoResponse(app_name, environment, version)`.
 
 ---
 
-## 6. LLM Provider Abstraction (`src/trendpulse/providers/llm/`)
+## 6. LLM Provider Abstraction (`src/fomo_labs/providers/llm/`)
 
 ### `base.py` (Provider-Independent)
 - Contains zero `ollama` or `httpx` imports.

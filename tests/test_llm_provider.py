@@ -11,16 +11,16 @@ import ollama
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from trendpulse.core.config import settings
-from trendpulse.core.logging import (
+from fomo_labs.core.config import settings
+from fomo_labs.core.logging import (
     APP_LOGGER_NAME,
     CONSOLE_HANDLER_NAME,
     FILE_HANDLER_NAME,
     LOG_FILENAME,
     configure_logging,
 )
-from trendpulse.providers import LLMProvider, OllamaProvider
-from trendpulse.providers.llm import (
+from fomo_labs.providers import LLMProvider, OllamaProvider
+from fomo_labs.providers.llm import (
     LLMConnectionError,
     LLMMessage,
     LLMModelNotFoundError,
@@ -29,7 +29,7 @@ from trendpulse.providers.llm import (
     LLMResponseError,
     LLMTimeoutError,
 )
-from trendpulse.providers.llm import ollama as ollama_module
+from fomo_labs.providers.llm import ollama as ollama_module
 
 
 class _TopicSummary(BaseModel):

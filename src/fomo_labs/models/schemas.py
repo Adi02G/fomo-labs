@@ -1,4 +1,4 @@
-"""Reusable Pydantic 2.x domain schemas for TrendPulse AI."""
+"""Reusable Pydantic 2.x domain schemas for FOMO Labs."""
 
 from datetime import UTC, datetime
 from typing import Annotated
@@ -12,7 +12,7 @@ from pydantic import (
     StringConstraints,
 )
 
-from trendpulse.models.enums import ContentCategory, ContentType, SourceType
+from fomo_labs.models.enums import ContentCategory, ContentType, SourceType
 
 NonEmptyStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
@@ -22,7 +22,7 @@ def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
-class _TrendPulseSchema(BaseModel):
+class _FomoLabsSchema(BaseModel):
     """Shared Pydantic configuration for domain schemas."""
 
     model_config = ConfigDict(
@@ -31,7 +31,7 @@ class _TrendPulseSchema(BaseModel):
     )
 
 
-class Source(_TrendPulseSchema):
+class Source(_FomoLabsSchema):
     """External content source definition (independent of persistence)."""
 
     id: NonEmptyStr | None = Field(
@@ -53,7 +53,7 @@ class Source(_TrendPulseSchema):
     )
 
 
-class ContentItem(_TrendPulseSchema):
+class ContentItem(_FomoLabsSchema):
     """Normalized representation of a discovered content item."""
 
     id: NonEmptyStr | None = Field(
