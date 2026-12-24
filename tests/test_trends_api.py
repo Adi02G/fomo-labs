@@ -165,7 +165,7 @@ def test_discover_endpoint_total_and_partial_failure_return_200() -> None:
 
 @pytest.mark.parametrize(
     "source_type",
-    ["reddit", "hugging_face", "blog", "api", "other", "unknown"],
+    ["reddit", "blog", "api", "other", "unknown"],
 )
 @pytest.mark.parametrize("enabled", [True, False])
 def test_discover_endpoint_rejects_unsupported_source_types_with_422(
@@ -259,6 +259,40 @@ def test_discover_endpoint_accepts_arxiv_source() -> None:
     assert data["overall_status"] == "ok"
     assert data["source_outcomes"][0]["sanitized_url"] == "https://export.arxiv.org"
     assert "cat:cs.AI" not in resp.text
+
+
+def test_discover_endpoint_accepts_hugging_face_source() -> None:
+    """Hugging Face sources should be accepted by POST /api/trends/discover."""
+    item = _sample_item("https://huggingface.co/meta-llama/Llama-3.1-8B")
+    stub = _StubCollector([item])
+    application = create_app()
+    application.dependency_overrides[get_collector_factory] = lambda: (
+        lambda _cap: {SourceType.HUGGING_FACE: stub}
+    )
+
+    with TestClient(application) as client:
+        resp = client.post(
+            "/api/trends/discover",
+            json={
+                "sources": [
+                    {
+                        "name": "Hugging Face Models",
+                        "source_type": "hugging_face",
+                        "base_url": (
+                            "https://huggingface.co/api/models"
+                            "?sort=createdAt&direction=-1&limit=5"
+                        ),
+                        "enabled": True,
+                    }
+                ]
+            },
+        )
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["overall_status"] == "ok"
+    assert data["source_outcomes"][0]["sanitized_url"] == "https://huggingface.co"
+    assert "sort=createdAt" not in resp.text
 
 
 def test_discover_endpoint_validates_bounds_and_extra_fields() -> None:

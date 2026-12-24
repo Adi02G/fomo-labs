@@ -20,6 +20,7 @@ from fomo_labs.collectors import (
     CollectorValidationError,
     GitHubCollector,
     HackerNewsCollector,
+    HuggingFaceCollector,
     RSSCollector,
 )
 from fomo_labs.models import ContentItem, Source, SourceType
@@ -117,22 +118,25 @@ def _assert_outcome_reconciliation(report: DiscoveryReport) -> None:
 
 
 def test_default_collectors_clamps_to_built_in_safety_caps() -> None:
-    """default_collectors respects RSS (50), HN (30), GitHub (30), arXiv (25) caps."""
+    """default_collectors respects RSS (50), HN/GH (30), and arXiv/HF (25) caps."""
     collectors = default_collectors(50)
     assert isinstance(collectors[SourceType.RSS], RSSCollector)
     assert isinstance(collectors[SourceType.HACKER_NEWS], HackerNewsCollector)
     assert isinstance(collectors[SourceType.GITHUB], GitHubCollector)
     assert isinstance(collectors[SourceType.ARXIV], ArxivCollector)
+    assert isinstance(collectors[SourceType.HUGGING_FACE], HuggingFaceCollector)
     assert collectors[SourceType.RSS].max_items == 50
     assert collectors[SourceType.HACKER_NEWS].max_items == 30
     assert collectors[SourceType.GITHUB].max_items == 30
     assert collectors[SourceType.ARXIV].max_items == 25
+    assert collectors[SourceType.HUGGING_FACE].max_items == 25
 
     smaller = default_collectors(7)
     assert smaller[SourceType.RSS].max_items == 7
     assert smaller[SourceType.HACKER_NEWS].max_items == 7
     assert smaller[SourceType.GITHUB].max_items == 7
     assert smaller[SourceType.ARXIV].max_items == 7
+    assert smaller[SourceType.HUGGING_FACE].max_items == 7
 
 
 def test_end_to_end_rss_and_hacker_news_corroboration_and_max_age_hours() -> None:
