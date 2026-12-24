@@ -19,11 +19,14 @@ from fomo_labs.collectors import (
     CollectorError,
     CollectorFetchError,
     CollectorParseError,
+    CollectorRateLimitError,
     CollectorTimeoutError,
     CollectorValidationError,
+    GitHubCollector,
     HackerNewsCollector,
     RSSCollector,
 )
+from fomo_labs.collectors.github import DEFAULT_MAX_ITEMS as GITHUB_DEFAULT_MAX_ITEMS
 from fomo_labs.collectors.hacker_news import DEFAULT_MAX_ITEMS as HN_DEFAULT_MAX_ITEMS
 from fomo_labs.collectors.http import sanitize_url_for_log
 from fomo_labs.collectors.rss import DEFAULT_MAX_ITEMS as RSS_DEFAULT_MAX_ITEMS
@@ -33,7 +36,7 @@ from fomo_labs.trends.schemas import TrendConfig, TrendReport
 from fomo_labs.trends.scoring import score_trends
 
 SUPPORTED_SOURCE_TYPES: frozenset[SourceType] = frozenset(
-    {SourceType.RSS, SourceType.HACKER_NEWS}
+    {SourceType.RSS, SourceType.HACKER_NEWS, SourceType.GITHUB}
 )
 
 MAX_SOURCES_PER_REQUEST = 10
@@ -82,11 +85,18 @@ def _effective_source_cap(source_type: SourceType, requested_cap: int) -> int:
         return min(requested_cap, RSS_DEFAULT_MAX_ITEMS)
     if source_type == SourceType.HACKER_NEWS:
         return min(requested_cap, HN_DEFAULT_MAX_ITEMS)
+    if source_type == SourceType.GITHUB:
+        return min(requested_cap, GITHUB_DEFAULT_MAX_ITEMS)
     return requested_cap
 
 
 def _map_collector_error(exc: CollectorError) -> tuple[str, str]:
     """Map a CollectorError to a safe, non-sensitive error code and message."""
+    if isinstance(exc, CollectorRateLimitError):
+        return (
+            "rate_limited",
+            "Source rate limit exceeded. Try again later.",
+        )
     if isinstance(exc, CollectorValidationError):
         return (
             "validation_error",
@@ -182,6 +192,9 @@ def default_collectors(
         ),
         SourceType.HACKER_NEWS: HackerNewsCollector(
             max_items=min(cap, HN_DEFAULT_MAX_ITEMS),
+        ),
+        SourceType.GITHUB: GitHubCollector(
+            max_items=min(cap, GITHUB_DEFAULT_MAX_ITEMS),
         ),
     }
 

@@ -14,8 +14,10 @@ from fomo_labs.collectors import (
     CollectorConnectionError,
     CollectorFetchError,
     CollectorParseError,
+    CollectorRateLimitError,
     CollectorTimeoutError,
     CollectorValidationError,
+    GitHubCollector,
     HackerNewsCollector,
     RSSCollector,
 )
@@ -114,16 +116,19 @@ def _assert_outcome_reconciliation(report: DiscoveryReport) -> None:
 
 
 def test_default_collectors_clamps_to_built_in_safety_caps() -> None:
-    """default_collectors must respect RSS (50) and HN (30) safety ceilings."""
+    """default_collectors must respect RSS (50), HN (30), and GitHub (30) caps."""
     collectors = default_collectors(50)
     assert isinstance(collectors[SourceType.RSS], RSSCollector)
     assert isinstance(collectors[SourceType.HACKER_NEWS], HackerNewsCollector)
+    assert isinstance(collectors[SourceType.GITHUB], GitHubCollector)
     assert collectors[SourceType.RSS].max_items == 50
     assert collectors[SourceType.HACKER_NEWS].max_items == 30
+    assert collectors[SourceType.GITHUB].max_items == 30
 
     smaller = default_collectors(7)
     assert smaller[SourceType.RSS].max_items == 7
     assert smaller[SourceType.HACKER_NEWS].max_items == 7
+    assert smaller[SourceType.GITHUB].max_items == 7
 
 
 def test_end_to_end_rss_and_hacker_news_corroboration_and_max_age_hours() -> None:
@@ -234,10 +239,10 @@ def test_partial_total_empty_and_unsupported_outcomes(
     )
     rss_stub = _StubCollector([good_item])
     hn_timeout = _StubCollector(CollectorTimeoutError("secret internal timeout text"))
-    github_source = Source(
-        name="GitHub Planned",
-        source_type=SourceType.GITHUB,
-        base_url="https://api.github.com/trending",
+    unsupported_source = Source(
+        name="arXiv Planned",
+        source_type=SourceType.ARXIV,
+        base_url="https://export.arxiv.org/api/query",
         enabled=True,
     )
     disabled_source = _rss_source(name="Disabled Feed", enabled=False)
@@ -247,7 +252,7 @@ def test_partial_total_empty_and_unsupported_outcomes(
             [
                 _rss_source(name="Good RSS"),
                 _hn_source(),
-                github_source,
+                unsupported_source,
                 disabled_source,
             ],
             collectors={SourceType.RSS: rss_stub, SourceType.HACKER_NEWS: hn_timeout},
@@ -286,7 +291,7 @@ def test_partial_total_empty_and_unsupported_outcomes(
 
     # All disabled / unsupported -> "empty".
     empty_report = run_discovery(
-        [disabled_source, github_source],
+        [disabled_source, unsupported_source],
         collectors={SourceType.RSS: rss_stub},
         reference_time=REF_TIME,
     )
@@ -303,6 +308,7 @@ def test_partial_total_empty_and_unsupported_outcomes(
         (CollectorTimeoutError("raw"), "timeout"),
         (CollectorConnectionError("raw"), "connection_error"),
         (CollectorFetchError("raw"), "fetch_error"),
+        (CollectorRateLimitError("raw"), "rate_limited"),
         (CollectorParseError("raw"), "parse_error"),
     ],
 )

@@ -165,7 +165,7 @@ def test_discover_endpoint_total_and_partial_failure_return_200() -> None:
 
 @pytest.mark.parametrize(
     "source_type",
-    ["github", "arxiv", "reddit", "hugging_face", "blog", "api", "other", "unknown"],
+    ["arxiv", "reddit", "hugging_face", "blog", "api", "other", "unknown"],
 )
 @pytest.mark.parametrize("enabled", [True, False])
 def test_discover_endpoint_rejects_unsupported_source_types_with_422(
@@ -191,6 +191,40 @@ def test_discover_endpoint_rejects_unsupported_source_types_with_422(
 
     assert resp.status_code == 422
     assert factory_called is False
+
+
+def test_discover_endpoint_accepts_github_source() -> None:
+    """GitHub sources should be accepted by POST /api/trends/discover."""
+    item = _sample_item("https://github.com/openai/openai-python")
+    stub = _StubCollector([item])
+    application = create_app()
+    application.dependency_overrides[get_collector_factory] = lambda: (
+        lambda _cap: {SourceType.GITHUB: stub}
+    )
+
+    with TestClient(application) as client:
+        resp = client.post(
+            "/api/trends/discover",
+            json={
+                "sources": [
+                    {
+                        "name": "GitHub AI",
+                        "source_type": "github",
+                        "base_url": (
+                            "https://api.github.com/search/repositories"
+                            "?q=language:python+topic:ai&sort=stars"
+                        ),
+                        "enabled": True,
+                    }
+                ]
+            },
+        )
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["overall_status"] == "ok"
+    assert data["source_outcomes"][0]["sanitized_url"] == "https://api.github.com"
+    assert "topic:ai" not in resp.text
 
 
 def test_discover_endpoint_validates_bounds_and_extra_fields() -> None:

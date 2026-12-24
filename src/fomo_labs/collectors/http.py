@@ -13,7 +13,8 @@ import logging
 import math
 import re
 import socket
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import urljoin, urlsplit
@@ -353,7 +354,54 @@ def read_bounded_body(
     return b"".join(chunks)
 
 
-def fetch_bounded_bytes(
+@dataclass(frozen=True)
+class HttpFetchResponse:
+    """Bounded HTTP response payload and explicitly allowlisted safe headers."""
+
+    body: bytes
+    final_url: str
+    status_code: int
+    headers: dict[str, str]
+
+
+def _extract_allowlisted_headers(
+    response_headers: httpx.Headers,
+    allowlist: frozenset[str] | None,
+) -> dict[str, str]:
+    """Copy only explicitly allowlisted header names in lowercase."""
+    if not allowlist:
+        return {}
+    captured: dict[str, str] = {}
+    for name in allowlist:
+        lowered = name.lower()
+        value = response_headers.get(lowered)
+        if value is not None:
+            captured[lowered] = value
+    return captured
+
+
+def _build_request_headers(
+    *,
+    user_agent: str,
+    accept: str,
+    extra_headers: Mapping[str, str] | None,
+    drop_authorization: bool,
+) -> dict[str, str]:
+    """Build per-hop headers, optionally dropping Authorization on redirect."""
+    headers: dict[str, str] = {
+        "User-Agent": user_agent,
+        "Accept": accept,
+    }
+    if not extra_headers:
+        return headers
+    for key, value in extra_headers.items():
+        if drop_authorization and key.lower() == "authorization":
+            continue
+        headers[key] = value
+    return headers
+
+
+def fetch_bounded_response(
     *,
     start_url: str,
     source_name: str,
@@ -367,11 +415,21 @@ def fetch_bounded_bytes(
     allow_xml_suffix: bool = False,
     url_policy: UrlPolicyFunc | None = None,
     redirect_url_policy: UrlPolicyFunc | None = None,
+    extra_headers: Mapping[str, str] | None = None,
+    response_header_allowlist: frozenset[str] | None = None,
+    raise_for_status: bool = True,
     client: httpx.Client | None = None,
     client_factory: Callable[..., httpx.Client] = httpx.Client,
     log: logging.Logger | None = None,
-) -> tuple[bytes, str]:
-    """Fetch raw bytes with SSRF protection, manual redirects, and byte limits."""
+) -> HttpFetchResponse:
+    """Fetch a bounded HTTP response with SSRF protection and manual redirects.
+
+    Non-2xx response bodies are never read or buffered. When
+    ``raise_for_status=False``, non-2xx responses return ``body=b""`` along with
+    their status code and allowlisted headers so callers can handle statuses
+    such as ``403``/``429`` safely. Any ``Authorization`` header supplied via
+    ``extra_headers`` is stripped automatically if a redirect changes origin.
+    """
     active_logger = _default_logger if log is None else log
     if client is not None:
         return _fetch_with_client(
@@ -388,6 +446,9 @@ def fetch_bounded_bytes(
             allow_xml_suffix=allow_xml_suffix,
             url_policy=url_policy,
             redirect_url_policy=redirect_url_policy,
+            extra_headers=extra_headers,
+            response_header_allowlist=response_header_allowlist,
+            raise_for_status=raise_for_status,
             log=active_logger,
         )
 
@@ -410,8 +471,53 @@ def fetch_bounded_bytes(
             allow_xml_suffix=allow_xml_suffix,
             url_policy=url_policy,
             redirect_url_policy=redirect_url_policy,
+            extra_headers=extra_headers,
+            response_header_allowlist=response_header_allowlist,
+            raise_for_status=raise_for_status,
             log=active_logger,
         )
+
+
+def fetch_bounded_bytes(
+    *,
+    start_url: str,
+    source_name: str,
+    timeout: float,
+    max_response_bytes: int,
+    max_redirects: int,
+    user_agent: str,
+    accept: str,
+    allowed_content_types: frozenset[str],
+    resolver: ResolverFunc,
+    allow_xml_suffix: bool = False,
+    url_policy: UrlPolicyFunc | None = None,
+    redirect_url_policy: UrlPolicyFunc | None = None,
+    client: httpx.Client | None = None,
+    client_factory: Callable[..., httpx.Client] = httpx.Client,
+    log: logging.Logger | None = None,
+) -> tuple[bytes, str]:
+    """Fetch raw bytes with SSRF protection, manual redirects, and byte limits."""
+    result = fetch_bounded_response(
+        start_url=start_url,
+        source_name=source_name,
+        timeout=timeout,
+        max_response_bytes=max_response_bytes,
+        max_redirects=max_redirects,
+        user_agent=user_agent,
+        accept=accept,
+        allowed_content_types=allowed_content_types,
+        resolver=resolver,
+        allow_xml_suffix=allow_xml_suffix,
+        url_policy=url_policy,
+        redirect_url_policy=redirect_url_policy,
+        extra_headers=None,
+        response_header_allowlist=None,
+        raise_for_status=True,
+        client=client,
+        client_factory=client_factory,
+        log=log,
+    )
+    return result.body, result.final_url
 
 
 def _fetch_with_client(
@@ -429,14 +535,14 @@ def _fetch_with_client(
     allow_xml_suffix: bool,
     url_policy: UrlPolicyFunc | None,
     redirect_url_policy: UrlPolicyFunc | None,
+    extra_headers: Mapping[str, str] | None,
+    response_header_allowlist: frozenset[str] | None,
+    raise_for_status: bool,
     log: logging.Logger,
-) -> tuple[bytes, str]:
+) -> HttpFetchResponse:
     """Execute a manual redirect loop and bounded streaming read."""
     current_url = start_url
-    headers = {
-        "User-Agent": user_agent,
-        "Accept": accept,
-    }
+    initial_origin: tuple[str, str, int] | None = None
 
     for redirect_count in range(max_redirects + 1):
         active_policy = (
@@ -446,6 +552,16 @@ def _fetch_with_client(
             current_url,
             resolver=resolver,
             url_policy=active_policy,
+        )
+        hop_origin = validate_url_syntax(validated_url)
+        if initial_origin is None:
+            initial_origin = hop_origin
+        drop_authorization = hop_origin != initial_origin
+        headers = _build_request_headers(
+            user_agent=user_agent,
+            accept=accept,
+            extra_headers=extra_headers,
+            drop_authorization=drop_authorization,
         )
         safe_url = sanitize_url_for_log(validated_url)
         log.debug(
@@ -482,8 +598,18 @@ def _fetch_with_client(
                     continue
 
                 if response.status_code < 200 or response.status_code >= 300:
-                    raise CollectorFetchError(
-                        f"Feed request failed with HTTP {response.status_code}."
+                    if raise_for_status:
+                        raise CollectorFetchError(
+                            f"Feed request failed with HTTP {response.status_code}."
+                        )
+                    captured = _extract_allowlisted_headers(
+                        response.headers, response_header_allowlist
+                    )
+                    return HttpFetchResponse(
+                        body=b"",
+                        final_url=validated_url,
+                        status_code=response.status_code,
+                        headers=captured,
                     )
 
                 content_type = response.headers.get("content-type")
@@ -505,7 +631,15 @@ def _fetch_with_client(
                     response,
                     max_response_bytes=max_response_bytes,
                 )
-                return payload, validated_url
+                captured = _extract_allowlisted_headers(
+                    response.headers, response_header_allowlist
+                )
+                return HttpFetchResponse(
+                    body=payload,
+                    final_url=validated_url,
+                    status_code=response.status_code,
+                    headers=captured,
+                )
         except httpx.TimeoutException as exc:
             log.warning(
                 "Feed request timed out (source=%s, url=%s).",
