@@ -9,6 +9,7 @@ from fomo_labs.collectors.base import (
     CollectorTimeoutError,
     CollectorValidationError,
 )
+from fomo_labs.collectors.hacker_news import HackerNewsCollector
 from fomo_labs.collectors.rss import RSSCollector
 
 __all__ = [
@@ -19,5 +20,6 @@ __all__ = [
     "CollectorParseError",
     "CollectorTimeoutError",
     "CollectorValidationError",
+    "HackerNewsCollector",
     "RSSCollector",
 ]

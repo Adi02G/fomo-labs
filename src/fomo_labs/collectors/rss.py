@@ -1,15 +1,8 @@
 """RSS 2.0 and Atom feed collector with safe XML parsing and SSRF protections."""
 
-import ipaddress
-import math
-import re
 import socket
-from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
-from html.parser import HTMLParser
-from typing import Any
-from urllib.parse import urljoin, urlsplit
 from xml.etree import ElementTree as ET
 
 import httpx
@@ -19,11 +12,22 @@ from pydantic import ValidationError
 
 from fomo_labs.collectors.base import (
     Collector,
-    CollectorConnectionError,
-    CollectorFetchError,
     CollectorParseError,
-    CollectorTimeoutError,
     CollectorValidationError,
+)
+from fomo_labs.collectors.http import (
+    DEFAULT_MAX_REDIRECTS,
+    DEFAULT_TIMEOUT_SECONDS,
+    DEFAULT_USER_AGENT,
+    ResolverFunc,
+    clean_text,
+    fetch_bounded_bytes,
+    resolve_item_url,
+    sanitize_url_for_log,
+    validate_non_negative_int,
+    validate_positive_int,
+    validate_timeout,
+    validate_user_agent,
 )
 from fomo_labs.core.logging import get_logger
 from fomo_labs.models import (
@@ -34,17 +38,14 @@ from fomo_labs.models import (
     SourceType,
 )
 
-DEFAULT_TIMEOUT_SECONDS = 15.0
 DEFAULT_MAX_RESPONSE_BYTES = 5 * 1024 * 1024  # 5 MiB
-DEFAULT_MAX_REDIRECTS = 3
 DEFAULT_MAX_ITEMS = 50
-DEFAULT_USER_AGENT = "FOMO-Labs/0.1 (+https://github.com/Adi02G/fomo-labs)"
 
 _ATOM_NAMESPACE = "http://www.w3.org/2005/Atom"
-_REDIRECT_STATUS_CODES = frozenset({301, 302, 303, 307, 308})
-_ALLOWED_SCHEMES = frozenset({"http", "https"})
-_BLOCKED_HOSTNAMES = frozenset({"localhost", "localhost.localdomain"})
-_BLOCKED_HOSTNAME_SUFFIXES = (".localhost", ".local", ".internal")
+_ACCEPT_HEADER = (
+    "application/rss+xml, application/atom+xml, "
+    "application/xml, text/xml;q=0.9, */*;q=0.1"
+)
 _ALLOWED_CONTENT_TYPES = frozenset(
     {
         "application/atom+xml",
@@ -56,68 +57,8 @@ _ALLOWED_CONTENT_TYPES = frozenset(
         "text/xml",
     }
 )
-_WHITESPACE_RE = re.compile(r"\s+")
-
-ResolverFunc = Callable[..., Sequence[tuple[Any, ...]]]
 
 logger = get_logger("collectors.rss")
-
-
-class _HTMLTextExtractor(HTMLParser):
-    """Minimal stdlib HTML-to-text extractor that discards markup safely."""
-
-    def __init__(self) -> None:
-        super().__init__(convert_charrefs=True)
-        self._parts: list[str] = []
-        self._ignored_depth = 0
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag.lower() in {"script", "style"}:
-            self._ignored_depth += 1
-        elif self._ignored_depth == 0 and tag.lower() in {
-            "br",
-            "div",
-            "li",
-            "p",
-            "tr",
-        }:
-            self._parts.append(" ")
-
-    def handle_endtag(self, tag: str) -> None:
-        if tag.lower() in {"script", "style"} and self._ignored_depth > 0:
-            self._ignored_depth -= 1
-        elif self._ignored_depth == 0 and tag.lower() in {
-            "br",
-            "div",
-            "li",
-            "p",
-            "tr",
-        }:
-            self._parts.append(" ")
-
-    def handle_data(self, data: str) -> None:
-        if self._ignored_depth == 0:
-            self._parts.append(data)
-
-    def get_text(self) -> str:
-        return _WHITESPACE_RE.sub(" ", "".join(self._parts)).strip()
-
-
-def _clean_text(value: str | None, *, strip_html: bool = False) -> str | None:
-    """Normalize text extracted from a feed element, returning None if blank."""
-    if value is None:
-        return None
-
-    text = value
-    if strip_html and "<" in value and ">" in value:
-        extractor = _HTMLTextExtractor()
-        extractor.feed(value)
-        extractor.close()
-        text = extractor.get_text()
-    else:
-        text = _WHITESPACE_RE.sub(" ", text).strip()
-
-    return text or None
 
 
 def _local_name(tag: str) -> str:
@@ -134,156 +75,9 @@ def _namespace(tag: str) -> str:
     return ""
 
 
-def _sanitize_url_for_log(url: str) -> str:
-    """Return scheme and host for safe logging without query strings or userinfo."""
-    try:
-        parsed = urlsplit(url)
-        host = parsed.hostname or "<unknown>"
-        scheme = parsed.scheme or "<unknown>"
-    except ValueError:
-        return "<invalid-url>"
-    return f"{scheme}://{host}"
-
-
-def _is_blocked_ip(raw_address: str) -> bool:
-    """Return True if an IP address is non-global or otherwise unsafe to fetch."""
-    addr = ipaddress.ip_address(raw_address)
-    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
-        addr = addr.ipv4_mapped
-    return (
-        not addr.is_global
-        or addr.is_private
-        or addr.is_loopback
-        or addr.is_link_local
-        or addr.is_multicast
-        or addr.is_reserved
-        or addr.is_unspecified
-    )
-
-
-def _validate_url_syntax(url: str) -> tuple[str, str, int]:
-    """Validate URL scheme, hostname, port, and absence of embedded credentials."""
-    try:
-        parsed = urlsplit(url.strip())
-        scheme = parsed.scheme.lower()
-        username = parsed.username
-        password = parsed.password
-        hostname = parsed.hostname
-        port = parsed.port
-    except ValueError as exc:
-        raise CollectorValidationError("URL is malformed or invalid.") from exc
-
-    if scheme not in _ALLOWED_SCHEMES:
-        raise CollectorValidationError(
-            f"Unsupported URL scheme {scheme!r}; only http and https are allowed."
-        )
-    if username is not None or password is not None:
-        raise CollectorValidationError(
-            "URLs with embedded credentials are not allowed."
-        )
-    if not hostname:
-        raise CollectorValidationError("URL must include a valid hostname.")
-
-    normalized_host = hostname.rstrip(".").lower()
-    if normalized_host in _BLOCKED_HOSTNAMES or normalized_host.endswith(
-        _BLOCKED_HOSTNAME_SUFFIXES
-    ):
-        raise CollectorValidationError(
-            f"Access to local or internal host {hostname!r} is blocked."
-        )
-
-    resolved_port = port if port is not None else (443 if scheme == "https" else 80)
-    return scheme, normalized_host, resolved_port
-
-
-def _validate_fetch_url(url: str, *, resolver: ResolverFunc) -> str:
-    """Validate that a feed URL is safe to fetch (syntax + DNS/IP SSRF checks)."""
-    _, hostname, port = _validate_url_syntax(url)
-
-    try:
-        ipaddress.ip_address(hostname)
-    except ValueError:
-        is_ip_literal = False
-    else:
-        is_ip_literal = True
-
-    if is_ip_literal:
-        if _is_blocked_ip(hostname):
-            raise CollectorValidationError(
-                f"Access to non-public IP address {hostname!r} is blocked."
-            )
-        return url.strip()
-
-    try:
-        addr_info = resolver(hostname, port, type=socket.SOCK_STREAM)
-    except OSError as exc:
-        raise CollectorConnectionError(
-            f"Could not resolve hostname {hostname!r}."
-        ) from exc
-
-    if not addr_info:
-        raise CollectorConnectionError(
-            f"Hostname {hostname!r} resolved to no addresses."
-        )
-
-    for entry in addr_info:
-        sockaddr = entry[4]
-        raw_ip = sockaddr[0]
-        if not isinstance(raw_ip, str):
-            raise CollectorValidationError(
-                f"Unexpected resolved address format for host {hostname!r}."
-            )
-        try:
-            blocked = _is_blocked_ip(raw_ip)
-        except ValueError as exc:
-            raise CollectorValidationError(
-                f"Invalid resolved IP address for host {hostname!r}."
-            ) from exc
-        if blocked:
-            raise CollectorValidationError(
-                f"Host {hostname!r} resolves to a blocked non-public IP address."
-            )
-
-    return url.strip()
-
-
-def _is_allowed_content_type(content_type_header: str | None) -> bool:
-    """Return True if the HTTP Content-Type is acceptable for an RSS/Atom feed."""
-    if not content_type_header or not content_type_header.strip():
-        return True
-    media_type = content_type_header.split(";", 1)[0].strip().lower()
-    if not media_type:
-        return True
-    return media_type in _ALLOWED_CONTENT_TYPES or media_type.endswith("+xml")
-
-
-def _resolve_item_url(raw_link: str | None, base_url: str) -> str | None:
-    """Resolve and validate an item link, rejecting malformed or non-HTTP URLs."""
-    if not raw_link:
-        return None
-    candidate = raw_link.strip()
-    if not candidate:
-        return None
-    try:
-        resolved = urljoin(base_url, candidate)
-        parsed = urlsplit(resolved)
-        scheme = parsed.scheme.lower()
-        hostname = parsed.hostname
-        username = parsed.username
-        password = parsed.password
-        _ = parsed.port
-    except ValueError:
-        return None
-    if scheme not in _ALLOWED_SCHEMES or not hostname:
-        return None
-    if username is not None or password is not None:
-        return None
-    return resolved
-
-
 def _parse_rfc2822_date(raw_date: str | None) -> datetime | None:
     """Parse an aware RSS RFC 2822 date to UTC; warn and return None if invalid."""
-    cleaned = _clean_text(raw_date)
+    cleaned = clean_text(raw_date)
     if not cleaned:
         return None
     try:
@@ -299,7 +93,7 @@ def _parse_rfc2822_date(raw_date: str | None) -> datetime | None:
 
 def _parse_iso8601_date(raw_date: str | None) -> datetime | None:
     """Parse an aware Atom ISO 8601 date to UTC; warn and return None if invalid."""
-    cleaned = _clean_text(raw_date)
+    cleaned = clean_text(raw_date)
     if not cleaned:
         return None
     try:
@@ -336,7 +130,7 @@ def _select_atom_link(entry: ET.Element, base_url: str) -> str | None:
         rel = child.attrib.get("rel", "alternate").strip().lower() or "alternate"
         if rel != "alternate":
             continue
-        resolved = _resolve_item_url(href, base_url)
+        resolved = resolve_item_url(href, base_url)
         if resolved is None:
             continue
         media_type = child.attrib.get("type", "").strip().lower()
@@ -404,7 +198,7 @@ class RSSCollector(Collector):
         """Initialize the RSS/Atom collector with strict safety limits.
 
         Args:
-            timeout: Per-request HTTP timeout in seconds (must be positive).
+            timeout: Per-request HTTP timeout in seconds (must be finite > 0).
             max_response_bytes: Maximum allowed feed body size in bytes (> 0).
             max_redirects: Maximum manual redirect hops to follow (>= 0).
             max_items: Maximum number of items returned per feed (> 0).
@@ -417,44 +211,18 @@ class RSSCollector(Collector):
                 (used for SSRF IP validation and offline testing).
 
         Note:
-            Validating resolved IPs via ``getaddrinfo`` prior to issuing an HTTP
-            request strongly mitigates SSRF, though ``httpx`` performs its own
-            socket connection resolution (DNS rebinding is not prevented at the
-            transport socket layer).
+            Cross-host redirects to public HTTP/HTTPS destinations are allowed;
+            every redirect target is validated for SSRF before fetching. Because
+            ``httpx`` resolves DNS again at connection time, DNS rebinding
+            (TOCTOU) is not prevented at the socket transport layer.
         """
-        if (
-            isinstance(timeout, bool)
-            or not isinstance(timeout, (int, float))
-            or not math.isfinite(timeout)
-            or timeout <= 0
-        ):
-            raise ValueError("timeout must be a finite number greater than 0.")
-        if (
-            isinstance(max_response_bytes, bool)
-            or not isinstance(max_response_bytes, int)
-            or max_response_bytes <= 0
-        ):
-            raise ValueError("max_response_bytes must be a positive integer.")
-        if (
-            isinstance(max_redirects, bool)
-            or not isinstance(max_redirects, int)
-            or max_redirects < 0
-        ):
-            raise ValueError("max_redirects must be a non-negative integer.")
-        if (
-            isinstance(max_items, bool)
-            or not isinstance(max_items, int)
-            or max_items <= 0
-        ):
-            raise ValueError("max_items must be a positive integer.")
-        if not user_agent or not user_agent.strip():
-            raise ValueError("user_agent must not be empty.")
-
-        self.timeout = float(timeout)
-        self.max_response_bytes = max_response_bytes
-        self.max_redirects = max_redirects
-        self.max_items = max_items
-        self.user_agent = user_agent.strip()
+        self.timeout = validate_timeout(timeout)
+        self.max_response_bytes = validate_positive_int(
+            max_response_bytes, "max_response_bytes"
+        )
+        self.max_redirects = validate_non_negative_int(max_redirects, "max_redirects")
+        self.max_items = validate_positive_int(max_items, "max_items")
+        self.user_agent = validate_user_agent(user_agent)
         self.default_category = default_category
         self.default_content_type = default_content_type
         self._client = client
@@ -483,174 +251,27 @@ class RSSCollector(Collector):
             "Collected %d items from RSS/Atom source (source=%s, url=%s).",
             len(items),
             source.name,
-            _sanitize_url_for_log(final_url),
+            sanitize_url_for_log(final_url),
         )
         return items
 
     def _fetch_feed(self, url: str, *, source_name: str) -> tuple[bytes, str]:
         """Fetch raw feed bytes while enforcing SSRF, redirect, and size limits."""
-        if self._client is not None:
-            return self._fetch_with_client(self._client, url, source_name=source_name)
-
-        with httpx.Client(
+        return fetch_bounded_bytes(
+            start_url=url,
+            source_name=source_name,
             timeout=self.timeout,
-            follow_redirects=False,
-            trust_env=False,
-        ) as client:
-            return self._fetch_with_client(client, url, source_name=source_name)
-
-    def _fetch_with_client(
-        self,
-        client: httpx.Client,
-        start_url: str,
-        *,
-        source_name: str,
-    ) -> tuple[bytes, str]:
-        """Execute manual redirect loop and bounded streaming read."""
-        current_url = start_url
-        headers = {
-            "User-Agent": self.user_agent,
-            "Accept": (
-                "application/rss+xml, application/atom+xml, "
-                "application/xml, text/xml;q=0.9, */*;q=0.1"
-            ),
-        }
-
-        for redirect_count in range(self.max_redirects + 1):
-            validated_url = _validate_fetch_url(current_url, resolver=self._resolver)
-            safe_url = _sanitize_url_for_log(validated_url)
-            logger.debug(
-                "Fetching feed (source=%s, url=%s, hop=%d).",
-                source_name,
-                safe_url,
-                redirect_count,
-            )
-
-            try:
-                with client.stream(
-                    "GET",
-                    validated_url,
-                    headers=headers,
-                    follow_redirects=False,
-                ) as response:
-                    if response.status_code in _REDIRECT_STATUS_CODES:
-                        location = response.headers.get("location", "").strip()
-                        if not location:
-                            raise CollectorFetchError(
-                                f"Redirect response (HTTP {response.status_code}) "
-                                "is missing a Location header."
-                            )
-                        if redirect_count >= self.max_redirects:
-                            raise CollectorFetchError(
-                                "Exceeded maximum redirect limit "
-                                f"({self.max_redirects})."
-                            )
-                        try:
-                            current_url = urljoin(validated_url, location)
-                        except ValueError as exc:
-                            raise CollectorValidationError(
-                                "Redirect URL is malformed or invalid."
-                            ) from exc
-                        continue
-
-                    if response.status_code < 200 or response.status_code >= 300:
-                        raise CollectorFetchError(
-                            f"Feed request failed with HTTP {response.status_code}."
-                        )
-
-                    content_type = response.headers.get("content-type")
-                    if not _is_allowed_content_type(content_type):
-                        media_type = (content_type or "").split(";", 1)[0].strip()
-                        raise CollectorFetchError(
-                            f"Unsupported feed Content-Type {media_type!r}."
-                        )
-
-                    self._check_content_length_header(
-                        response.headers.get("content-length")
-                    )
-                    payload = self._read_bounded_body(response)
-                    return payload, validated_url
-            except httpx.TimeoutException as exc:
-                logger.warning(
-                    "Feed request timed out (source=%s, url=%s).",
-                    source_name,
-                    safe_url,
-                )
-                raise CollectorTimeoutError(
-                    f"Feed request timed out after {self.timeout}s."
-                ) from exc
-            except (httpx.ConnectError, httpx.NetworkError, ConnectionError) as exc:
-                logger.warning(
-                    "Feed connection failed (source=%s, url=%s, error=%s).",
-                    source_name,
-                    safe_url,
-                    type(exc).__name__,
-                )
-                raise CollectorConnectionError(
-                    "Could not connect to the feed server."
-                ) from exc
-            except httpx.InvalidURL as exc:
-                logger.warning(
-                    "Feed URL rejected by HTTP client (source=%s, url=%s).",
-                    source_name,
-                    safe_url,
-                )
-                raise CollectorValidationError("URL is malformed or invalid.") from exc
-            except httpx.HTTPError as exc:
-                if isinstance(
-                    exc, httpx.RemoteProtocolError
-                ) and "Invalid URL in location header" in str(exc):
-                    logger.warning(
-                        "Redirect URL is malformed (source=%s, url=%s).",
-                        source_name,
-                        safe_url,
-                    )
-                    raise CollectorValidationError(
-                        "Redirect URL is malformed or invalid."
-                    ) from exc
-                logger.warning(
-                    "Feed HTTP error (source=%s, url=%s, error=%s).",
-                    source_name,
-                    safe_url,
-                    type(exc).__name__,
-                )
-                raise CollectorFetchError(
-                    f"Feed HTTP request failed ({type(exc).__name__})."
-                ) from exc
-
-        raise CollectorFetchError(
-            f"Exceeded maximum redirect limit ({self.max_redirects})."
+            max_response_bytes=self.max_response_bytes,
+            max_redirects=self.max_redirects,
+            user_agent=self.user_agent,
+            accept=_ACCEPT_HEADER,
+            allowed_content_types=_ALLOWED_CONTENT_TYPES,
+            allow_xml_suffix=True,
+            resolver=self._resolver,
+            client=self._client,
+            client_factory=httpx.Client,
+            log=logger,
         )
-
-    def _check_content_length_header(self, header_value: str | None) -> None:
-        """Reject responses declaring a Content-Length larger than the limit."""
-        if not header_value:
-            return
-        try:
-            declared_size = int(header_value.strip())
-        except ValueError:
-            return
-        if declared_size > self.max_response_bytes:
-            raise CollectorFetchError(
-                f"Feed response exceeds maximum size of "
-                f"{self.max_response_bytes} bytes."
-            )
-
-    def _read_bounded_body(self, response: httpx.Response) -> bytes:
-        """Stream decoded response bytes and abort if max_response_bytes is exceeded."""
-        chunks: list[bytes] = []
-        total_bytes = 0
-        for chunk in response.iter_bytes():
-            if not chunk:
-                continue
-            total_bytes += len(chunk)
-            if total_bytes > self.max_response_bytes:
-                raise CollectorFetchError(
-                    f"Feed response exceeds maximum size of "
-                    f"{self.max_response_bytes} bytes."
-                )
-            chunks.append(chunk)
-        return b"".join(chunks)
 
     def _parse_feed(
         self,
@@ -695,9 +316,9 @@ class RSSCollector(Collector):
             if len(items) >= self.max_items:
                 break
 
-            title = _clean_text(_find_child_text(child, "title"), strip_html=True)
-            link = _resolve_item_url(_find_child_text(child, "link"), feed_url)
-            description = _clean_text(
+            title = clean_text(_find_child_text(child, "title"), strip_html=True)
+            link = resolve_item_url(_find_child_text(child, "link"), feed_url)
+            description = clean_text(
                 _find_child_text(child, "description"),
                 strip_html=True,
             )
@@ -731,13 +352,13 @@ class RSSCollector(Collector):
                 break
 
             raw_title, title_is_html = _extract_atom_element_text(child, "title")
-            title = _clean_text(raw_title, strip_html=title_is_html)
+            title = clean_text(raw_title, strip_html=title_is_html)
             link = _select_atom_link(child, feed_url)
 
             raw_desc, desc_is_html = _extract_atom_element_text(child, "summary")
             if raw_desc is None:
                 raw_desc, desc_is_html = _extract_atom_element_text(child, "content")
-            description = _clean_text(raw_desc, strip_html=desc_is_html)
+            description = clean_text(raw_desc, strip_html=desc_is_html)
 
             raw_date = _find_child_text(child, "published") or _find_child_text(
                 child, "updated"
