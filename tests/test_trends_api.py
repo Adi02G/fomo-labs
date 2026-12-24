@@ -165,7 +165,7 @@ def test_discover_endpoint_total_and_partial_failure_return_200() -> None:
 
 @pytest.mark.parametrize(
     "source_type",
-    ["arxiv", "reddit", "hugging_face", "blog", "api", "other", "unknown"],
+    ["reddit", "hugging_face", "blog", "api", "other", "unknown"],
 )
 @pytest.mark.parametrize("enabled", [True, False])
 def test_discover_endpoint_rejects_unsupported_source_types_with_422(
@@ -225,6 +225,40 @@ def test_discover_endpoint_accepts_github_source() -> None:
     assert data["overall_status"] == "ok"
     assert data["source_outcomes"][0]["sanitized_url"] == "https://api.github.com"
     assert "topic:ai" not in resp.text
+
+
+def test_discover_endpoint_accepts_arxiv_source() -> None:
+    """arXiv sources should be accepted by POST /api/trends/discover."""
+    item = _sample_item("https://arxiv.org/abs/2612.12345v2")
+    stub = _StubCollector([item])
+    application = create_app()
+    application.dependency_overrides[get_collector_factory] = lambda: (
+        lambda _cap: {SourceType.ARXIV: stub}
+    )
+
+    with TestClient(application) as client:
+        resp = client.post(
+            "/api/trends/discover",
+            json={
+                "sources": [
+                    {
+                        "name": "arXiv CS.AI",
+                        "source_type": "arxiv",
+                        "base_url": (
+                            "https://export.arxiv.org/api/query"
+                            "?search_query=cat:cs.AI&max_results=5"
+                        ),
+                        "enabled": True,
+                    }
+                ]
+            },
+        )
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["overall_status"] == "ok"
+    assert data["source_outcomes"][0]["sanitized_url"] == "https://export.arxiv.org"
+    assert "cat:cs.AI" not in resp.text
 
 
 def test_discover_endpoint_validates_bounds_and_extra_fields() -> None:

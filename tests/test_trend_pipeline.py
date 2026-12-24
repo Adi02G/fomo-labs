@@ -10,6 +10,7 @@ import pytest
 from pydantic import ValidationError
 
 from fomo_labs.collectors import (
+    ArxivCollector,
     Collector,
     CollectorConnectionError,
     CollectorFetchError,
@@ -116,19 +117,22 @@ def _assert_outcome_reconciliation(report: DiscoveryReport) -> None:
 
 
 def test_default_collectors_clamps_to_built_in_safety_caps() -> None:
-    """default_collectors must respect RSS (50), HN (30), and GitHub (30) caps."""
+    """default_collectors respects RSS (50), HN (30), GitHub (30), arXiv (25) caps."""
     collectors = default_collectors(50)
     assert isinstance(collectors[SourceType.RSS], RSSCollector)
     assert isinstance(collectors[SourceType.HACKER_NEWS], HackerNewsCollector)
     assert isinstance(collectors[SourceType.GITHUB], GitHubCollector)
+    assert isinstance(collectors[SourceType.ARXIV], ArxivCollector)
     assert collectors[SourceType.RSS].max_items == 50
     assert collectors[SourceType.HACKER_NEWS].max_items == 30
     assert collectors[SourceType.GITHUB].max_items == 30
+    assert collectors[SourceType.ARXIV].max_items == 25
 
     smaller = default_collectors(7)
     assert smaller[SourceType.RSS].max_items == 7
     assert smaller[SourceType.HACKER_NEWS].max_items == 7
     assert smaller[SourceType.GITHUB].max_items == 7
+    assert smaller[SourceType.ARXIV].max_items == 7
 
 
 def test_end_to_end_rss_and_hacker_news_corroboration_and_max_age_hours() -> None:
@@ -240,9 +244,9 @@ def test_partial_total_empty_and_unsupported_outcomes(
     rss_stub = _StubCollector([good_item])
     hn_timeout = _StubCollector(CollectorTimeoutError("secret internal timeout text"))
     unsupported_source = Source(
-        name="arXiv Planned",
-        source_type=SourceType.ARXIV,
-        base_url="https://export.arxiv.org/api/query",
+        name="Reddit Planned",
+        source_type=SourceType.REDDIT,
+        base_url="https://oauth.reddit.com/r/MachineLearning/hot",
         enabled=True,
     )
     disabled_source = _rss_source(name="Disabled Feed", enabled=False)

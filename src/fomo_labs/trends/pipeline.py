@@ -14,6 +14,7 @@ from pydantic import (
 )
 
 from fomo_labs.collectors import (
+    ArxivCollector,
     Collector,
     CollectorConnectionError,
     CollectorError,
@@ -26,6 +27,7 @@ from fomo_labs.collectors import (
     HackerNewsCollector,
     RSSCollector,
 )
+from fomo_labs.collectors.arxiv import DEFAULT_MAX_ITEMS as ARXIV_DEFAULT_MAX_ITEMS
 from fomo_labs.collectors.github import DEFAULT_MAX_ITEMS as GITHUB_DEFAULT_MAX_ITEMS
 from fomo_labs.collectors.hacker_news import DEFAULT_MAX_ITEMS as HN_DEFAULT_MAX_ITEMS
 from fomo_labs.collectors.http import sanitize_url_for_log
@@ -36,7 +38,7 @@ from fomo_labs.trends.schemas import TrendConfig, TrendReport
 from fomo_labs.trends.scoring import score_trends
 
 SUPPORTED_SOURCE_TYPES: frozenset[SourceType] = frozenset(
-    {SourceType.RSS, SourceType.HACKER_NEWS, SourceType.GITHUB}
+    {SourceType.RSS, SourceType.HACKER_NEWS, SourceType.GITHUB, SourceType.ARXIV}
 )
 
 MAX_SOURCES_PER_REQUEST = 10
@@ -87,6 +89,8 @@ def _effective_source_cap(source_type: SourceType, requested_cap: int) -> int:
         return min(requested_cap, HN_DEFAULT_MAX_ITEMS)
     if source_type == SourceType.GITHUB:
         return min(requested_cap, GITHUB_DEFAULT_MAX_ITEMS)
+    if source_type == SourceType.ARXIV:
+        return min(requested_cap, ARXIV_DEFAULT_MAX_ITEMS)
     return requested_cap
 
 
@@ -195,6 +199,9 @@ def default_collectors(
         ),
         SourceType.GITHUB: GitHubCollector(
             max_items=min(cap, GITHUB_DEFAULT_MAX_ITEMS),
+        ),
+        SourceType.ARXIV: ArxivCollector(
+            max_items=min(cap, ARXIV_DEFAULT_MAX_ITEMS),
         ),
     }
 

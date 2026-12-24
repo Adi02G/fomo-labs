@@ -193,6 +193,64 @@ def test_canonicalize_url_normalizes_and_preserves_identity_params() -> None:
     )
 
 
+def test_canonicalize_url_normalizes_arxiv_abs_and_preserves_original_urls() -> None:
+    """arXiv /abs/ URLs normalize across http/https/versions; others stay intact."""
+    expected = "https://arxiv.org/abs/2612.12345"
+    for variant in (
+        "http://arxiv.org/abs/2612.12345v1",
+        "https://arxiv.org/abs/2612.12345v2",
+        "https://www.arxiv.org/abs/2612.12345",
+        "http://export.arxiv.org/abs/2612.12345v10",
+    ):
+        assert canonicalize_url(variant) == expected
+
+    # Legacy arXiv ID format.
+    assert (
+        canonicalize_url("http://arxiv.org/abs/cs/0601001v2")
+        == "https://arxiv.org/abs/cs/0601001"
+    )
+    assert (
+        canonicalize_url("http://arxiv.org/abs/math.GT/0309136v1")
+        == "https://arxiv.org/abs/math.GT/0309136"
+    )
+
+    # Unrelated URLs and invalid arXiv IDs must NOT be rewritten to base IDs.
+    assert (
+        canonicalize_url("https://example.com/abs/2612.12345v2")
+        == "https://example.com/abs/2612.12345v2"
+    )
+    assert (
+        canonicalize_url("http://arxiv.org/abs/not-an-id")
+        == "http://arxiv.org/abs/not-an-id"
+    )
+
+    # Cross-source corroboration preserves raw versioned URLs in original_urls.
+    items = [
+        _item(
+            "Paper Title",
+            "https://arxiv.org/abs/2612.12345v2",
+            source_name="arXiv",
+            published_at=REF_TIME - timedelta(hours=1),
+        ),
+        _item(
+            "Paper Discussion",
+            "http://arxiv.org/abs/2612.12345v1",
+            source_name="Hacker News",
+            published_at=REF_TIME - timedelta(hours=2),
+        ),
+    ]
+    report = score_trends(items, reference_time=REF_TIME)
+    assert report.unique_item_count == 1
+    assert report.cluster_count == 1
+    cluster = report.trends[0].cluster
+    assert cluster.canonical_url == expected
+    assert cluster.original_urls == (
+        "http://arxiv.org/abs/2612.12345v1",
+        "https://arxiv.org/abs/2612.12345v2",
+    )
+    assert cluster.source_names == ("arxiv", "hacker news")
+
+
 @pytest.mark.parametrize(
     "bad_url",
     [

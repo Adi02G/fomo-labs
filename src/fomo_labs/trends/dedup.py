@@ -9,6 +9,9 @@ from fomo_labs.models import ContentItem
 from fomo_labs.trends.schemas import TopicCluster
 
 _ALLOWED_SCHEMES = frozenset({"http", "https"})
+_ARXIV_HOSTS = frozenset({"arxiv.org", "www.arxiv.org", "export.arxiv.org"})
+_ARXIV_MODERN_ID_RE = re.compile(r"^(\d{4}\.\d{4,5})(?:v[1-9]\d*)?$")
+_ARXIV_LEGACY_ID_RE = re.compile(r"^([a-z\-]+(?:\.[a-zA-Z]{2})?/\d{7})(?:v[1-9]\d*)?$")
 _TRACKING_QUERY_PARAMS = frozenset(
     {"fbclid", "gclid", "igshid", "mc_cid", "mc_eid", "ref"}
 )
@@ -78,6 +81,34 @@ def normalize_source_name(source_name: str) -> str:
     return source_name.strip().casefold()
 
 
+def _canonicalize_arxiv_abs_url(
+    *,
+    hostname: str,
+    port: int | None,
+    scheme: str,
+    path: str,
+    query: str,
+) -> str | None:
+    """Canonicalize valid arXiv /abs/<id>(vN)? URLs to https://arxiv.org/abs/<base>."""
+    if hostname not in _ARXIV_HOSTS:
+        return None
+    default_port = 443 if scheme == "https" else 80
+    if port is not None and port != default_port:
+        return None
+    if query or "%" in path or "\\" in path or not path.startswith("/abs/"):
+        return None
+    raw_id = path[5:]
+    if not raw_id or raw_id.endswith("/"):
+        return None
+    modern = _ARXIV_MODERN_ID_RE.match(raw_id)
+    if modern is not None:
+        return f"https://arxiv.org/abs/{modern.group(1)}"
+    legacy = _ARXIV_LEGACY_ID_RE.match(raw_id)
+    if legacy is not None:
+        return f"https://arxiv.org/abs/{legacy.group(1)}"
+    return None
+
+
 def canonicalize_url(raw_url: str) -> str:
     """Return a canonical HTTP/HTTPS URL key for deterministic deduplication.
 
@@ -116,6 +147,16 @@ def canonicalize_url(raw_url: str) -> str:
         raise ValueError("URL must include a valid hostname.")
 
     normalized_host = hostname.lower()
+    arxiv_canonical = _canonicalize_arxiv_abs_url(
+        hostname=normalized_host,
+        port=port,
+        scheme=scheme,
+        path=parsed.path,
+        query=parsed.query,
+    )
+    if arxiv_canonical is not None:
+        return arxiv_canonical
+
     netloc = f"[{normalized_host}]" if ":" in normalized_host else normalized_host
 
     default_port = 443 if scheme == "https" else 80

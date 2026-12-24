@@ -8,12 +8,14 @@ Note:
     connection) is not prevented at the transport layer.
 """
 
+import contextlib
 import ipaddress
 import logging
 import math
 import re
 import socket
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from typing import Any
@@ -418,6 +420,7 @@ def fetch_bounded_response(
     extra_headers: Mapping[str, str] | None = None,
     response_header_allowlist: frozenset[str] | None = None,
     raise_for_status: bool = True,
+    request_guard: Callable[[], AbstractContextManager[None]] | None = None,
     client: httpx.Client | None = None,
     client_factory: Callable[..., httpx.Client] = httpx.Client,
     log: logging.Logger | None = None,
@@ -449,6 +452,7 @@ def fetch_bounded_response(
             extra_headers=extra_headers,
             response_header_allowlist=response_header_allowlist,
             raise_for_status=raise_for_status,
+            request_guard=request_guard,
             log=active_logger,
         )
 
@@ -474,6 +478,7 @@ def fetch_bounded_response(
             extra_headers=extra_headers,
             response_header_allowlist=response_header_allowlist,
             raise_for_status=raise_for_status,
+            request_guard=request_guard,
             log=active_logger,
         )
 
@@ -538,6 +543,7 @@ def _fetch_with_client(
     extra_headers: Mapping[str, str] | None,
     response_header_allowlist: frozenset[str] | None,
     raise_for_status: bool,
+    request_guard: Callable[[], AbstractContextManager[None]] | None,
     log: logging.Logger,
 ) -> HttpFetchResponse:
     """Execute a manual redirect loop and bounded streaming read."""
@@ -572,12 +578,18 @@ def _fetch_with_client(
         )
 
         try:
-            with client.stream(
-                "GET",
-                validated_url,
-                headers=headers,
-                follow_redirects=False,
-            ) as response:
+            guard_cm = (
+                contextlib.nullcontext() if request_guard is None else request_guard()
+            )
+            with (
+                guard_cm,
+                client.stream(
+                    "GET",
+                    validated_url,
+                    headers=headers,
+                    follow_redirects=False,
+                ) as response,
+            ):
                 if response.status_code in REDIRECT_STATUS_CODES:
                     location = response.headers.get("location", "").strip()
                     if not location:
