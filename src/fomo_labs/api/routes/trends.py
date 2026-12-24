@@ -1,0 +1,136 @@
+"""FastAPI endpoint exposing synchronous multi-source trend discovery."""
+
+from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
+from typing import Annotated
+
+from fastapi import APIRouter, Depends
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    field_validator,
+)
+
+from fomo_labs.collectors import Collector
+from fomo_labs.models import ContentItem, Source, SourceType
+from fomo_labs.trends.pipeline import (
+    DEFAULT_MAX_ITEMS_PER_SOURCE,
+    DEFAULT_MAX_TOTAL_ITEMS,
+    MAX_ITEMS_PER_SOURCE,
+    MAX_SEEN_HISTORY_ITEMS,
+    MAX_SOURCES_PER_REQUEST,
+    MAX_TOTAL_ITEMS,
+    SUPPORTED_SOURCE_TYPES,
+    DiscoveryReport,
+    default_collectors,
+    run_discovery,
+)
+from fomo_labs.trends.schemas import TrendConfig
+
+CollectorFactory = Callable[[int], Mapping[SourceType, Collector]]
+
+router = APIRouter(tags=["trends"])
+
+
+def _strict_int_bounds(name: str, minimum: int, maximum: int) -> BeforeValidator:
+    """Reject booleans, floats, and out-of-range integers before Pydantic coercion."""
+
+    def _validate(value: object) -> int:
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, int)
+            or value < minimum
+            or value > maximum
+        ):
+            raise ValueError(
+                f"{name} must be an integer between {minimum} and {maximum}."
+            )
+        return value
+
+    return BeforeValidator(_validate)
+
+
+class TrendDiscoveryRequest(BaseModel):
+    """Strict request payload for POST /api/trends/discover."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    sources: list[Source] = Field(
+        min_length=1,
+        max_length=MAX_SOURCES_PER_REQUEST,
+        description="Configured RSS/Atom or Hacker News sources to collect from.",
+    )
+    config: TrendConfig = Field(
+        default_factory=TrendConfig,
+        description="Deterministic trend clustering and scoring configuration.",
+    )
+    max_items_per_source: Annotated[
+        int,
+        _strict_int_bounds("max_items_per_source", 1, MAX_ITEMS_PER_SOURCE),
+    ] = DEFAULT_MAX_ITEMS_PER_SOURCE
+    max_total_items: Annotated[
+        int,
+        _strict_int_bounds("max_total_items", 1, MAX_TOTAL_ITEMS),
+    ] = DEFAULT_MAX_TOTAL_ITEMS
+    reference_time: AwareDatetime | None = Field(
+        default=None,
+        description="Optional timezone-aware UTC reference time for recency scoring.",
+    )
+    seen_history: list[ContentItem] | None = Field(
+        default=None,
+        max_length=MAX_SEEN_HISTORY_ITEMS,
+        description=(
+            "Optional prior items for freshness scoring. null leaves freshness "
+            "unavailable; [] evaluates freshness against an empty history."
+        ),
+    )
+
+    @field_validator("sources", mode="after")
+    @classmethod
+    def _reject_unsupported_source_types(cls, sources: list[Source]) -> list[Source]:
+        """Reject unimplemented SourceType values (even when disabled)."""
+        for source in sources:
+            if source.source_type not in SUPPORTED_SOURCE_TYPES:
+                allowed = ", ".join(
+                    sorted(source_type.value for source_type in SUPPORTED_SOURCE_TYPES)
+                )
+                raise ValueError(
+                    f"Unsupported source_type '{source.source_type.value}'. "
+                    f"Supported types: {allowed}."
+                )
+        return sources
+
+    @field_validator("reference_time", mode="after")
+    @classmethod
+    def _normalize_reference_time(cls, value: datetime | None) -> datetime | None:
+        if value is None:
+            return None
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("reference_time must be timezone-aware.")
+        return value.astimezone(UTC)
+
+
+def get_collector_factory() -> CollectorFactory:
+    """Return the per-request collector factory used by discovery endpoints."""
+    return default_collectors
+
+
+@router.post("/trends/discover", response_model=DiscoveryReport)
+def discover_trends(
+    payload: TrendDiscoveryRequest,
+    collector_factory: Annotated[CollectorFactory, Depends(get_collector_factory)],
+) -> DiscoveryReport:
+    """Collect synchronously in a worker threadpool and return scored trends."""
+    collectors = collector_factory(payload.max_items_per_source)
+    return run_discovery(
+        payload.sources,
+        collectors=collectors,
+        config=payload.config,
+        max_items_per_source=payload.max_items_per_source,
+        max_total_items=payload.max_total_items,
+        reference_time=payload.reference_time,
+        seen_history=payload.seen_history,
+    )

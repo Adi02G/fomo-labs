@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 
 from fomo_labs.api.routes.health import get_app_version
 from fomo_labs.api.routes.health import router as health_router
+from fomo_labs.api.routes.trends import router as trends_router
 from fomo_labs.core.config import settings
 from fomo_labs.core.logging import configure_logging, get_logger
 
@@ -57,6 +58,7 @@ def _register_exception_handlers(application: FastAPI) -> None:
 def _register_routes(application: FastAPI) -> None:
     """Register API routers under the shared ``/api`` prefix."""
     application.include_router(health_router, prefix=API_PREFIX)
+    application.include_router(trends_router, prefix=API_PREFIX)
 
 
 def create_app() -> FastAPI:

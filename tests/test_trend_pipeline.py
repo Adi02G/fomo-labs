@@ -1,0 +1,428 @@
+"""Offline unit and integration tests for the multi-source trend pipeline."""
+
+import json
+import logging
+import socket
+from datetime import UTC, datetime, timedelta, timezone
+
+import httpx
+import pytest
+from pydantic import ValidationError
+
+from fomo_labs.collectors import (
+    Collector,
+    CollectorConnectionError,
+    CollectorFetchError,
+    CollectorParseError,
+    CollectorTimeoutError,
+    CollectorValidationError,
+    HackerNewsCollector,
+    RSSCollector,
+)
+from fomo_labs.models import ContentItem, Source, SourceType
+from fomo_labs.trends import (
+    DiscoveryReport,
+    SignalName,
+    SourceOutcome,
+    TrendConfig,
+    default_collectors,
+    run_discovery,
+)
+
+PUBLIC_IP = "93.184.216.34"
+REF_TIME = datetime(2026, 12, 24, 12, 0, 0, tzinfo=UTC)
+RSS_URL = "https://feeds.example.com/rss.xml?api_key=secret-token"
+HN_URL = "https://hacker-news.firebaseio.com/v0/topstories.json"
+
+
+def _make_resolver(default_ip: str = PUBLIC_IP):
+    def _resolve(host: str, port: int, type: int = 0):  # noqa: A002
+        return [(socket.AF_INET, type, 0, "", (default_ip, port))]
+
+    return _resolve
+
+
+def _rss_source(
+    url: str = RSS_URL,
+    *,
+    name: str = "AI Weekly",
+    enabled: bool = True,
+) -> Source:
+    return Source(name=name, source_type=SourceType.RSS, base_url=url, enabled=enabled)
+
+
+def _hn_source(
+    url: str = HN_URL,
+    *,
+    name: str = "Hacker News",
+    enabled: bool = True,
+) -> Source:
+    return Source(
+        name=name,
+        source_type=SourceType.HACKER_NEWS,
+        base_url=url,
+        enabled=enabled,
+    )
+
+
+def _sample_rss_xml() -> bytes:
+    return b"""<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0">
+      <channel>
+        <title>AI Weekly</title>
+        <item>
+          <title>Local LLM Inference Breakthrough</title>
+          <link>https://shared.example.com/local-llm?utm_source=rss</link>
+          <description>Fast local models for developers.</description>
+          <pubDate>Thu, 24 Dec 2026 11:00:00 +0000</pubDate>
+        </item>
+        <item>
+          <title>Old Archival Report on Compilers</title>
+          <link>https://feeds.example.com/old-compilers</link>
+          <pubDate>Thu, 01 Dec 2026 10:00:00 +0000</pubDate>
+        </item>
+      </channel>
+    </rss>
+    """
+
+
+def _mock_client(handler) -> httpx.Client:
+    return httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=False)
+
+
+class _StubCollector(Collector):
+    def __init__(self, result: list[ContentItem] | Exception) -> None:
+        self.result = result
+        self.calls: list[Source] = []
+
+    def collect(self, source: Source) -> list[ContentItem]:
+        self.calls.append(source)
+        if isinstance(self.result, Exception):
+            raise self.result
+        return list(self.result)
+
+
+def _assert_outcome_reconciliation(report: DiscoveryReport) -> None:
+    assert report.source_count == len(report.source_outcomes)
+    total = (
+        report.succeeded_source_count
+        + report.failed_source_count
+        + report.skipped_source_count
+        + report.unsupported_source_count
+    )
+    assert total == report.source_count
+
+
+def test_default_collectors_clamps_to_built_in_safety_caps() -> None:
+    """default_collectors must respect RSS (50) and HN (30) safety ceilings."""
+    collectors = default_collectors(50)
+    assert isinstance(collectors[SourceType.RSS], RSSCollector)
+    assert isinstance(collectors[SourceType.HACKER_NEWS], HackerNewsCollector)
+    assert collectors[SourceType.RSS].max_items == 50
+    assert collectors[SourceType.HACKER_NEWS].max_items == 30
+
+    smaller = default_collectors(7)
+    assert smaller[SourceType.RSS].max_items == 7
+    assert smaller[SourceType.HACKER_NEWS].max_items == 7
+
+
+def test_end_to_end_rss_and_hacker_news_corroboration_and_max_age_hours() -> None:
+    """Real RSS + HN collectors integrate cleanly with dedup and scoring."""
+    pub_ts = int((REF_TIME - timedelta(hours=2)).timestamp())
+    hn_items = {
+        1: {
+            "id": 1,
+            "type": "story",
+            "title": "Local LLM Inference Breakthrough",
+            "url": "https://shared.example.com/local-llm?ref=hn",
+            "time": pub_ts,
+        },
+        2: {
+            "id": 2,
+            "type": "story",
+            "title": "Open Source Agent Runtime",
+            "url": "https://agents.example.com/runtime",
+            "time": pub_ts,
+        },
+    }
+
+    def rss_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "application/rss+xml"},
+            content=_sample_rss_xml(),
+        )
+
+    def hn_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v0/topstories.json":
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "application/json"},
+                content=json.dumps([1, 2]).encode("utf-8"),
+            )
+        item_id = int(request.url.path.split("/")[-1].removesuffix(".json"))
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "application/json"},
+            content=json.dumps(hn_items[item_id]).encode("utf-8"),
+        )
+
+    with _mock_client(rss_handler) as rss_client, _mock_client(hn_handler) as hn_client:
+        collectors = {
+            SourceType.RSS: RSSCollector(client=rss_client, resolver=_make_resolver()),
+            SourceType.HACKER_NEWS: HackerNewsCollector(
+                client=hn_client, resolver=_make_resolver()
+            ),
+        }
+        report = run_discovery(
+            [_rss_source(), _hn_source()],
+            collectors=collectors,
+            config=TrendConfig(
+                interest_keywords=("llm", "agent"),
+                max_age_hours=168.0,
+            ),
+            reference_time=REF_TIME.astimezone(
+                timezone(timedelta(hours=5, minutes=30))
+            ),
+            seen_history=None,
+        )
+
+    assert report.overall_status == "ok"
+    assert report.reference_time == REF_TIME
+    assert report.succeeded_source_count == 2
+    assert report.truncated is False
+    _assert_outcome_reconciliation(report)
+
+    # Query string secret must never appear in sanitized_url.
+    assert report.source_outcomes[0].sanitized_url == "https://feeds.example.com"
+    assert "secret-token" not in report.model_dump_json()
+
+    # Exact canonical URL reported by RSS + HN collapses into one corroborated cluster.
+    shared = next(
+        t
+        for t in report.report.trends
+        if t.cluster.canonical_url == "https://shared.example.com/local-llm"
+    )
+    assert shared.cluster.duplicate_count == 1
+    assert shared.cluster.source_names == ("ai weekly", "hacker news")
+    assert shared.signals[SignalName.CORROBORATION].score == pytest.approx(0.5)
+    assert shared.signals[SignalName.FRESHNESS].available is False
+    assert shared.signals[SignalName.POPULARITY].available is False
+
+    # Old item is NOT discarded before clustering; recency score is 0.0.
+    old_trend = next(
+        t
+        for t in report.report.trends
+        if t.cluster.canonical_url == "https://feeds.example.com/old-compilers"
+    )
+    assert old_trend.signals[SignalName.RECENCY].available is True
+    assert old_trend.signals[SignalName.RECENCY].score == 0.0
+
+
+def test_partial_total_empty_and_unsupported_outcomes(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Pipeline isolates CollectorErrors and reconciles all outcome statuses."""
+    good_item = ContentItem(
+        title="Valid RSS Item",
+        source_name="Good RSS",
+        source_url="https://good.example.com/post",
+        category="ai",
+        content_type="article",
+        published_at=REF_TIME - timedelta(hours=1),
+        discovered_at=REF_TIME,
+    )
+    rss_stub = _StubCollector([good_item])
+    hn_timeout = _StubCollector(CollectorTimeoutError("secret internal timeout text"))
+    github_source = Source(
+        name="GitHub Planned",
+        source_type=SourceType.GITHUB,
+        base_url="https://api.github.com/trending",
+        enabled=True,
+    )
+    disabled_source = _rss_source(name="Disabled Feed", enabled=False)
+
+    with caplog.at_level(logging.WARNING, logger="fomo_labs.trends.pipeline"):
+        partial = run_discovery(
+            [
+                _rss_source(name="Good RSS"),
+                _hn_source(),
+                github_source,
+                disabled_source,
+            ],
+            collectors={SourceType.RSS: rss_stub, SourceType.HACKER_NEWS: hn_timeout},
+            reference_time=REF_TIME,
+        )
+
+    assert partial.overall_status == "partial"
+    assert partial.succeeded_source_count == 1
+    assert partial.failed_source_count == 1
+    assert partial.skipped_source_count == 1
+    assert partial.unsupported_source_count == 1
+    assert partial.report.input_item_count == 1
+    _assert_outcome_reconciliation(partial)
+
+    failed_outcome = partial.source_outcomes[1]
+    assert failed_outcome.error_code == "timeout"
+    assert failed_outcome.message == "Source collection timed out."
+    assert "secret internal timeout text" not in partial.model_dump_json()
+    assert "secret internal timeout text" not in caplog.text
+
+    # Total failure (no succeeded sources, >= 1 failed).
+    total_fail = run_discovery(
+        [_rss_source(), _hn_source()],
+        collectors={
+            SourceType.RSS: _StubCollector(CollectorFetchError("HTTP 500 details")),
+            SourceType.HACKER_NEWS: _StubCollector(
+                CollectorConnectionError("conn detail")
+            ),
+        },
+        reference_time=REF_TIME,
+    )
+    assert total_fail.overall_status == "failed"
+    assert total_fail.failed_source_count == 2
+    assert total_fail.report.trends == ()
+    _assert_outcome_reconciliation(total_fail)
+
+    # All disabled / unsupported -> "empty".
+    empty_report = run_discovery(
+        [disabled_source, github_source],
+        collectors={SourceType.RSS: rss_stub},
+        reference_time=REF_TIME,
+    )
+    assert empty_report.overall_status == "empty"
+    assert empty_report.skipped_source_count == 1
+    assert empty_report.unsupported_source_count == 1
+    _assert_outcome_reconciliation(empty_report)
+
+
+@pytest.mark.parametrize(
+    ("exc", "expected_code"),
+    [
+        (CollectorValidationError("raw"), "validation_error"),
+        (CollectorTimeoutError("raw"), "timeout"),
+        (CollectorConnectionError("raw"), "connection_error"),
+        (CollectorFetchError("raw"), "fetch_error"),
+        (CollectorParseError("raw"), "parse_error"),
+    ],
+)
+def test_collector_error_mapping_is_sanitized(
+    exc: Exception,
+    expected_code: str,
+) -> None:
+    """Every CollectorError maps to a fixed safe error_code and message."""
+    report = run_discovery(
+        [_rss_source()],
+        collectors={SourceType.RSS: _StubCollector(exc)},
+        reference_time=REF_TIME,
+    )
+    outcome = report.source_outcomes[0]
+    assert outcome.status == "failed"
+    assert outcome.error_code == expected_code
+    assert outcome.message is not None
+    assert "raw" not in outcome.message
+
+
+def test_duplicate_sources_execute_independently_and_preserve_source_index() -> None:
+    """Duplicate source entries must both execute with distinct source_index values."""
+    item = ContentItem(
+        title="Repeated Feed Item",
+        source_name="AI Weekly",
+        source_url="https://example.com/item",
+        category="ai",
+        content_type="article",
+        published_at=REF_TIME,
+        discovered_at=REF_TIME,
+    )
+    stub = _StubCollector([item])
+    dup = _rss_source(name="AI Weekly")
+    report = run_discovery(
+        [dup, dup],
+        collectors={SourceType.RSS: stub},
+        reference_time=REF_TIME,
+    )
+    assert len(stub.calls) == 2
+    assert [o.source_index for o in report.source_outcomes] == [0, 1]
+    assert report.succeeded_source_count == 2
+    assert report.report.input_item_count == 2
+    assert report.report.unique_item_count == 1
+    _assert_outcome_reconciliation(report)
+
+
+def test_item_limits_truncation_and_seen_history_distinction() -> None:
+    """Per-source caps, total item cap, and seen_history None vs [] work cleanly."""
+    items_many = [
+        ContentItem(
+            title=f"Story {i}",
+            source_name="Bulk Feed",
+            source_url=f"https://example.com/story-{i}",
+            category="ai",
+            content_type="article",
+            published_at=REF_TIME,
+            discovered_at=REF_TIME,
+        )
+        for i in range(5)
+    ]
+    report = run_discovery(
+        [_rss_source(name="Bulk A"), _rss_source(name="Bulk B")],
+        collectors={SourceType.RSS: _StubCollector(items_many)},
+        max_items_per_source=3,
+        max_total_items=4,
+        reference_time=REF_TIME,
+        seen_history=[],
+    )
+    assert report.truncated is True
+    first, second = report.source_outcomes
+    assert (first.item_count, first.retained_item_count, first.truncated) == (
+        5,
+        3,
+        True,
+    )
+    assert (second.item_count, second.retained_item_count, second.truncated) == (
+        5,
+        1,
+        True,
+    )
+    assert report.report.input_item_count == 4
+    # seen_history=[] activates freshness scoring (novel -> 1.0).
+    assert report.report.trends[0].signals[SignalName.FRESHNESS].available is True
+    assert report.report.trends[0].signals[SignalName.FRESHNESS].score == 1.0
+
+
+def test_unexpected_exception_propagates_and_invalid_bounds_raise() -> None:
+    """Non-CollectorError bugs propagate; invalid pipeline limits raise ValueError."""
+    with pytest.raises(RuntimeError, match="bug"):
+        run_discovery(
+            [_rss_source()],
+            collectors={SourceType.RSS: _StubCollector(RuntimeError("bug"))},
+            reference_time=REF_TIME,
+        )
+
+    with pytest.raises(ValueError, match="max_items_per_source"):
+        run_discovery([_rss_source()], max_items_per_source=True)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="max_total_items"):
+        run_discovery([_rss_source()], max_total_items=501)
+    with pytest.raises(ValueError, match="sources"):
+        run_discovery([_rss_source()] * 11)
+    with pytest.raises(ValueError, match="seen_history"):
+        dummy = ContentItem(
+            title="Item",
+            source_name="S",
+            source_url="https://example.com/i",
+            category="ai",
+            content_type="article",
+            discovered_at=REF_TIME,
+        )
+        run_discovery([_rss_source()], seen_history=[dummy] * 501)
+
+    with pytest.raises(ValidationError):
+        SourceOutcome(
+            source_index=0,
+            source_name="S",
+            source_type=SourceType.RSS,
+            sanitized_url="https://example.com",
+            status="ok",
+            item_count=2,
+            retained_item_count=1,
+            truncated=False,
+        )
