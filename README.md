@@ -247,11 +247,11 @@ Empty directories are not tracked by Git yet and represent planned modules.
 
 | Phase | Description | Status |
 |---|---|---|
-| 1 | Foundation and architecture | In progress (Task 8 documentation) |
-| 2 | Multi-source discovery | Planned |
-| 3 | Trend intelligence | Planned |
-| 4 | Research and fact verification | Planned |
-| 5 | Content strategy and generation | Planned |
+| 1 | Foundation and architecture | Implemented |
+| 2 | Multi-source discovery | Implemented (RSS/Atom, Hacker News, GitHub, arXiv) |
+| 3 | Trend intelligence | Implemented (`POST /api/trends/discover`) |
+| 4 | Research and fact verification | Implemented (`POST /api/research/verify`) |
+| 5 | Content strategy and generation | Implemented (`POST /api/content/generate`, `POST /api/content/review`) |
 | 6 | Editorial visual engine | Planned |
 | 7 | Dashboard and approvals | Planned |
 | 8 | Publishing and community management | Planned |
