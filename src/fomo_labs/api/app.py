@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from fomo_labs.api.routes.content import router as content_router
 from fomo_labs.api.routes.health import get_app_version
 from fomo_labs.api.routes.health import router as health_router
 from fomo_labs.api.routes.trends import router as trends_router
@@ -59,6 +60,7 @@ def _register_routes(application: FastAPI) -> None:
     """Register API routers under the shared ``/api`` prefix."""
     application.include_router(health_router, prefix=API_PREFIX)
     application.include_router(trends_router, prefix=API_PREFIX)
+    application.include_router(content_router, prefix=API_PREFIX)
 
 
 def create_app() -> FastAPI:
