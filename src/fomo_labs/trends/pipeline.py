@@ -41,6 +41,11 @@ from fomo_labs.collectors.http import (
 from fomo_labs.collectors.hugging_face import DEFAULT_MAX_ITEMS as HF_DEFAULT_MAX_ITEMS
 from fomo_labs.collectors.rss import DEFAULT_MAX_ITEMS as RSS_DEFAULT_MAX_ITEMS
 from fomo_labs.core.logging import get_logger, sanitize_for_log
+from fomo_labs.database.repository import (
+    DiscoveryRecord,
+    DiscoveryRepository,
+    PersistenceSummary,
+)
 from fomo_labs.models import ContentItem, Source, SourceType
 from fomo_labs.trends.schemas import TrendConfig, TrendReport
 from fomo_labs.trends.scoring import score_trends
@@ -175,6 +180,7 @@ class DiscoveryReport(BaseModel):
     truncated: bool
     source_outcomes: tuple[SourceOutcome, ...]
     report: TrendReport
+    persistence: PersistenceSummary | None = None
 
     @field_validator("reference_time", mode="after")
     @classmethod
@@ -254,6 +260,9 @@ def run_discovery(
     seen_history: Sequence[ContentItem] | None = None,
     deadline_seconds: float | None = DEFAULT_DISCOVERY_DEADLINE_SECONDS,
     clock: Callable[[], float] = time.monotonic,
+    repository: DiscoveryRepository | None = None,
+    persist_results: bool = False,
+    use_stored_history: bool = False,
 ) -> DiscoveryReport:
     """Collect sequentially from sources, isolate failures, and score trends.
 
@@ -294,6 +303,14 @@ def run_discovery(
         raise ValueError(
             f"seen_history must contain at most {MAX_SEEN_HISTORY_ITEMS} entries."
         )
+    if not isinstance(persist_results, bool):
+        raise ValueError("persist_results must be a boolean.")
+    if not isinstance(use_stored_history, bool):
+        raise ValueError("use_stored_history must be a boolean.")
+    if (persist_results or use_stored_history) and repository is None:
+        raise ValueError(
+            "repository is required when persist_results or use_stored_history is True."
+        )
     validated_deadline: float | None = None
     if deadline_seconds is not None:
         try:
@@ -309,11 +326,23 @@ def run_discovery(
             )
 
     ref_utc = _normalize_utc(reference_time)
+    effective_seen_history: Sequence[ContentItem] | None
+    if seen_history is not None:
+        effective_seen_history = seen_history
+    elif use_stored_history:
+        assert repository is not None
+        effective_seen_history = repository.get_recent_seen_history(
+            limit=MAX_SEEN_HISTORY_ITEMS
+        )
+    else:
+        effective_seen_history = None
+
     active_collectors = (
         default_collectors(validated_source_cap) if collectors is None else collectors
     )
 
     combined_items: list[ContentItem] = []
+    persistence_records: list[DiscoveryRecord] = []
     outcomes: list[SourceOutcome] = []
     succeeded = 0
     failed = 0
@@ -405,6 +434,10 @@ def run_discovery(
                 if was_truncated:
                     any_truncated = True
                 combined_items.extend(retained)
+                persistence_records.extend(
+                    DiscoveryRecord(item=item, source_type=source.source_type)
+                    for item in retained
+                )
                 failed += 1
                 logger.warning(
                     "Source collection hit discovery deadline "
@@ -473,6 +506,10 @@ def run_discovery(
                 any_truncated = True
 
             combined_items.extend(retained)
+            persistence_records.extend(
+                DiscoveryRecord(item=item, source_type=source.source_type)
+                for item in retained
+            )
             succeeded += 1
             logger.info(
                 "Source collection succeeded (index=%d, source=%s, type=%s, "
@@ -502,8 +539,13 @@ def run_discovery(
         combined_items,
         config=config,
         reference_time=ref_utc,
-        seen_history=seen_history,
+        seen_history=effective_seen_history,
     )
+    persistence_summary: PersistenceSummary | None = None
+    if persist_results:
+        assert repository is not None
+        persistence_summary = repository.record_discoveries(persistence_records)
+
     overall_status = _determine_overall_status(
         succeeded=succeeded,
         failed=failed,
@@ -521,4 +563,5 @@ def run_discovery(
         truncated=any_truncated,
         source_outcomes=tuple(outcomes),
         report=trend_report,
+        persistence=persistence_summary,
     )

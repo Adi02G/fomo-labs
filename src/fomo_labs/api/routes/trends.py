@@ -1,7 +1,8 @@
 """FastAPI endpoint exposing synchronous multi-source trend discovery."""
 
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import AbstractContextManager, contextmanager
 from datetime import UTC, datetime
 from typing import Annotated
 
@@ -16,6 +17,12 @@ from pydantic import (
 )
 
 from fomo_labs.collectors import Collector
+from fomo_labs.database import (
+    DiscoveryRepository,
+    SessionLocal,
+    engine,
+    init_database,
+)
 from fomo_labs.models import ContentItem, Source, SourceType
 from fomo_labs.trends.pipeline import (
     DEFAULT_DISCOVERY_DEADLINE_SECONDS,
@@ -34,8 +41,20 @@ from fomo_labs.trends.pipeline import (
 from fomo_labs.trends.schemas import TrendConfig
 
 CollectorFactory = Callable[[int], Mapping[SourceType, Collector]]
+DiscoveryRepositoryFactory = Callable[[], AbstractContextManager[DiscoveryRepository]]
 
 router = APIRouter(tags=["trends"])
+
+
+def _strict_bool(name: str) -> BeforeValidator:
+    """Reject non-boolean inputs before Pydantic coercion."""
+
+    def _validate(value: object) -> bool:
+        if not isinstance(value, bool):
+            raise ValueError(f"{name} must be a boolean.")
+        return value
+
+    return BeforeValidator(_validate)
 
 
 def _strict_int_bounds(name: str, minimum: int, maximum: int) -> BeforeValidator:
@@ -117,6 +136,8 @@ class TrendDiscoveryRequest(BaseModel):
             "unavailable; [] evaluates freshness against an empty history."
         ),
     )
+    persist_results: Annotated[bool, _strict_bool("persist_results")] = False
+    use_stored_history: Annotated[bool, _strict_bool("use_stored_history")] = False
 
     @field_validator("sources", mode="after")
     @classmethod
@@ -143,25 +164,64 @@ class TrendDiscoveryRequest(BaseModel):
         return value.astimezone(UTC)
 
 
+@contextmanager
+def _default_repository_context() -> Iterator[DiscoveryRepository]:
+    """Lazily initialize the database and yield a managed DiscoveryRepository."""
+    init_database(engine)
+    session = SessionLocal()
+    try:
+        yield DiscoveryRepository(session)
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+
 def get_collector_factory() -> CollectorFactory:
     """Return the per-request collector factory used by discovery endpoints."""
     return default_collectors
+
+
+def get_discovery_repository_factory() -> DiscoveryRepositoryFactory:
+    """Return the lazy per-request repository context factory."""
+    return _default_repository_context
 
 
 @router.post("/trends/discover", response_model=DiscoveryReport)
 def discover_trends(
     payload: TrendDiscoveryRequest,
     collector_factory: Annotated[CollectorFactory, Depends(get_collector_factory)],
+    repository_factory: Annotated[
+        DiscoveryRepositoryFactory,
+        Depends(get_discovery_repository_factory),
+    ],
 ) -> DiscoveryReport:
     """Collect synchronously in a worker threadpool and return scored trends."""
     collectors = collector_factory(payload.max_items_per_source)
-    return run_discovery(
-        payload.sources,
-        collectors=collectors,
-        config=payload.config,
-        max_items_per_source=payload.max_items_per_source,
-        max_total_items=payload.max_total_items,
-        reference_time=payload.reference_time,
-        seen_history=payload.seen_history,
-        deadline_seconds=payload.deadline_seconds,
-    )
+    if not payload.persist_results and not payload.use_stored_history:
+        return run_discovery(
+            payload.sources,
+            collectors=collectors,
+            config=payload.config,
+            max_items_per_source=payload.max_items_per_source,
+            max_total_items=payload.max_total_items,
+            reference_time=payload.reference_time,
+            seen_history=payload.seen_history,
+            deadline_seconds=payload.deadline_seconds,
+        )
+
+    with repository_factory() as repository:
+        return run_discovery(
+            payload.sources,
+            collectors=collectors,
+            config=payload.config,
+            max_items_per_source=payload.max_items_per_source,
+            max_total_items=payload.max_total_items,
+            reference_time=payload.reference_time,
+            seen_history=payload.seen_history,
+            deadline_seconds=payload.deadline_seconds,
+            repository=repository,
+            persist_results=payload.persist_results,
+            use_stored_history=payload.use_stored_history,
+        )

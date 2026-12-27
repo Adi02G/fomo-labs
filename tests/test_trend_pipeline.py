@@ -531,3 +531,147 @@ def test_discovery_deadline_preserves_partials_and_resets_contextvar(
         run_discovery([_rss_source()], deadline_seconds=301.0)
     with pytest.raises(ValueError, match="deadline_seconds"):
         run_discovery([_rss_source()], deadline_seconds=float("nan"))
+
+
+def test_pipeline_persistence_and_stored_history_integration() -> None:
+    """Pipeline integrates optional persistence, stored history, and partial items."""
+    from sqlalchemy.orm import sessionmaker
+
+    from fomo_labs.collectors.base import CollectorDeadlineExceededError
+    from fomo_labs.database import (
+        DiscoveryRepository,
+        PersistenceError,
+        create_database_engine,
+        init_database,
+    )
+
+    eng = create_database_engine("sqlite:///:memory:")
+    init_database(eng)
+    factory = sessionmaker(bind=eng, autoflush=False, expire_on_commit=False)
+
+    item = ContentItem(
+        title="Persistent Story",
+        description="Tracked across runs.",
+        source_name="AI Weekly",
+        source_url="https://example.com/persistent",
+        category="ai",
+        content_type="article",
+        published_at=REF_TIME - timedelta(hours=1),
+        discovered_at=REF_TIME,
+    )
+
+    try:
+        # Default flags do NOT touch DB even without repository.
+        default_report = run_discovery(
+            [_rss_source()],
+            collectors={SourceType.RSS: _StubCollector([item])},
+            reference_time=REF_TIME,
+        )
+        assert default_report.persistence is None
+
+        # Invalid flags / missing repository raise ValueError.
+        with pytest.raises(ValueError, match="repository is required"):
+            run_discovery([_rss_source()], persist_results=True)
+        with pytest.raises(ValueError, match="repository is required"):
+            run_discovery([_rss_source()], use_stored_history=True)
+        with pytest.raises(ValueError, match="boolean"):
+            run_discovery([_rss_source()], persist_results=1)  # type: ignore[arg-type]
+
+        with factory() as session:
+            repo = DiscoveryRepository(session)
+
+            # Run 1: persist item.
+            r1 = run_discovery(
+                [_rss_source()],
+                collectors={SourceType.RSS: _StubCollector([item])},
+                reference_time=REF_TIME,
+                repository=repo,
+                persist_results=True,
+                use_stored_history=True,
+            )
+            assert r1.persistence is not None
+            assert r1.persistence.persisted is True
+            assert r1.persistence.new_item_count == 1
+            assert r1.report.trends[0].signals[SignalName.FRESHNESS].score == 1.0
+
+            # Run 2: stored history marks item as exact repeat (freshness = 0.0).
+            r2 = run_discovery(
+                [_rss_source()],
+                collectors={SourceType.RSS: _StubCollector([item])},
+                reference_time=REF_TIME,
+                repository=repo,
+                persist_results=True,
+                use_stored_history=True,
+            )
+            assert r2.persistence is not None
+            assert r2.persistence.seen_item_count == 1
+            assert r2.report.trends[0].signals[SignalName.FRESHNESS].score == 0.0
+
+            # Explicit seen_history=[] overrides stored history.
+            r3 = run_discovery(
+                [_rss_source()],
+                collectors={SourceType.RSS: _StubCollector([item])},
+                reference_time=REF_TIME,
+                seen_history=[],
+                repository=repo,
+                use_stored_history=True,
+            )
+            assert r3.persistence is None
+            assert r3.report.trends[0].signals[SignalName.FRESHNESS].score == 1.0
+
+            # Retained partial_items from timed-out collector are persisted cleanly.
+            partial_item = item.model_copy(
+                update={
+                    "title": "Partial Deadline Item",
+                    "source_url": "https://example.com/partial-persisted",
+                }
+            )
+            r_partial = run_discovery(
+                [_hn_source()],
+                collectors={
+                    SourceType.HACKER_NEWS: _StubCollector(
+                        CollectorDeadlineExceededError(
+                            "deadline",
+                            partial_items=[partial_item],
+                        )
+                    )
+                },
+                reference_time=REF_TIME,
+                repository=repo,
+                persist_results=True,
+            )
+            assert r_partial.overall_status == "failed"
+            assert r_partial.persistence is not None
+            assert r_partial.persistence.persisted is True
+            assert r_partial.persistence.new_item_count == 1
+
+            # True total failure with zero retained items skips DB writes.
+            r_empty = run_discovery(
+                [_rss_source()],
+                collectors={
+                    SourceType.RSS: _StubCollector(CollectorTimeoutError("timeout"))
+                },
+                reference_time=REF_TIME,
+                repository=repo,
+                persist_results=True,
+            )
+            assert r_empty.overall_status == "failed"
+            assert r_empty.persistence is not None
+            assert r_empty.persistence.persisted is False
+            assert r_empty.persistence.input_record_count == 0
+
+            # PersistenceError propagates instead of returning misleading ok.
+            class _FailingRepo:
+                def record_discoveries(self, _records):
+                    raise PersistenceError("db down")
+
+            with pytest.raises(PersistenceError, match="db down"):
+                run_discovery(
+                    [_rss_source()],
+                    collectors={SourceType.RSS: _StubCollector([item])},
+                    reference_time=REF_TIME,
+                    repository=_FailingRepo(),  # type: ignore[arg-type]
+                    persist_results=True,
+                )
+    finally:
+        eng.dispose()

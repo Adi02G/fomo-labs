@@ -2,6 +2,7 @@
 
 import inspect
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -376,3 +377,140 @@ def test_discover_endpoint_validates_keywords_deadline_and_source_name() -> None
         for body in invalid_bodies:
             resp = client.post("/api/trends/discover", json=body)
             assert resp.status_code == 422
+
+
+def test_discover_endpoint_persistence_defaults_and_cross_request_history(
+    tmp_path: Path,
+) -> None:
+    """Default requests skip DB; flags persist, load history, and keep 500 safe."""
+    from contextlib import contextmanager
+
+    from sqlalchemy.orm import sessionmaker
+
+    from fomo_labs.api.routes.trends import get_discovery_repository_factory
+    from fomo_labs.database import (
+        DiscoveryRepository,
+        PersistenceError,
+        create_database_engine,
+        init_database,
+    )
+
+    eng = create_database_engine(f"sqlite:///{tmp_path / 'api_persistence.db'}")
+    init_database(eng)
+    factory = sessionmaker(bind=eng, autoflush=False, expire_on_commit=False)
+    repo_factory_calls = 0
+
+    @contextmanager
+    def _repo_ctx():
+        nonlocal repo_factory_calls
+        repo_factory_calls += 1
+        session = factory()
+        try:
+            yield DiscoveryRepository(session)
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    item = _sample_item("https://example.com/api-persisted")
+    application = create_app()
+    application.dependency_overrides[get_collector_factory] = lambda: (
+        lambda _cap: {SourceType.RSS: _StubCollector([item])}
+    )
+    application.dependency_overrides[get_discovery_repository_factory] = lambda: (
+        _repo_ctx
+    )
+
+    try:
+        with TestClient(application) as client:
+            # Default request must never invoke repository factory.
+            r_default = client.post(
+                "/api/trends/discover",
+                json={
+                    "sources": [_rss_payload()],
+                    "reference_time": REF_TIME.isoformat(),
+                },
+            )
+            assert r_default.status_code == 200
+            assert r_default.json()["persistence"] is None
+            assert repo_factory_calls == 0
+
+            # Request 1: persist item.
+            r1 = client.post(
+                "/api/trends/discover",
+                json={
+                    "sources": [_rss_payload()],
+                    "reference_time": REF_TIME.isoformat(),
+                    "persist_results": True,
+                    "use_stored_history": True,
+                },
+            )
+            assert r1.status_code == 200
+            assert r1.json()["persistence"]["new_item_count"] == 1
+            assert (
+                r1.json()["report"]["trends"][0]["signals"]["freshness"]["score"] == 1.0
+            )
+            assert repo_factory_calls == 1
+
+            # Request 2: stored history detects repeat (freshness == 0.0).
+            r2 = client.post(
+                "/api/trends/discover",
+                json={
+                    "sources": [_rss_payload()],
+                    "reference_time": REF_TIME.isoformat(),
+                    "persist_results": True,
+                    "use_stored_history": True,
+                },
+            )
+            assert r2.status_code == 200
+            assert r2.json()["persistence"]["seen_item_count"] == 1
+            assert (
+                r2.json()["report"]["trends"][0]["signals"]["freshness"]["score"] == 0.0
+            )
+
+            # Explicit seen_history=[] overrides stored history.
+            r_override = client.post(
+                "/api/trends/discover",
+                json={
+                    "sources": [_rss_payload()],
+                    "reference_time": REF_TIME.isoformat(),
+                    "seen_history": [],
+                    "use_stored_history": True,
+                },
+            )
+            assert r_override.status_code == 200
+            assert (
+                r_override.json()["report"]["trends"][0]["signals"]["freshness"][
+                    "score"
+                ]
+                == 1.0
+            )
+
+            # Strict boolean validation rejects non-booleans with 422.
+            for bad_val in ("true", 1, 0, None):
+                bad_resp = client.post(
+                    "/api/trends/discover",
+                    json={"sources": [_rss_payload()], "persist_results": bad_val},
+                )
+                assert bad_resp.status_code == 422
+
+        # PersistenceError returns generic HTTP 500 with zero internal detail leakage.
+        @contextmanager
+        def _failing_repo_ctx():
+            raise PersistenceError("sensitive db secret")
+            yield  # pragma: no cover
+
+        application.dependency_overrides[get_discovery_repository_factory] = lambda: (
+            _failing_repo_ctx
+        )
+        with TestClient(application, raise_server_exceptions=False) as client:
+            err_resp = client.post(
+                "/api/trends/discover",
+                json={"sources": [_rss_payload()], "persist_results": True},
+            )
+        assert err_resp.status_code == 500
+        assert err_resp.json() == {"detail": "Internal server error."}
+        assert "sensitive db secret" not in err_resp.text
+    finally:
+        eng.dispose()
