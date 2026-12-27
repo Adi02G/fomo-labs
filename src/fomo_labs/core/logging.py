@@ -30,6 +30,26 @@ _KEY_VALUE_SECRET_PATTERN = re.compile(
 )
 
 
+def sanitize_for_log(value: str) -> str:
+    """Escape ASCII control characters in untrusted strings before logging."""
+    if not any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        return value
+    parts: list[str] = []
+    for ch in value:
+        code = ord(ch)
+        if code == 10:
+            parts.append("\\n")
+        elif code == 13:
+            parts.append("\\r")
+        elif code == 9:
+            parts.append("\\t")
+        elif code < 32 or code == 127:
+            parts.append(f"\\x{code:02x}")
+        else:
+            parts.append(ch)
+    return "".join(parts)
+
+
 def redact_sensitive_text(message: str) -> str:
     """Redact common secrets and credentials from a log message."""
     sanitized = _URL_CREDENTIALS_PATTERN.sub(rf"\1{REDACTED_VALUE}\2", message)

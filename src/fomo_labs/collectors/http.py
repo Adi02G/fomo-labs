@@ -9,12 +9,14 @@ Note:
 """
 
 import contextlib
+import contextvars
 import ipaddress
 import logging
 import math
 import re
 import socket
-from collections.abc import Callable, Mapping, Sequence
+import time
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from html.parser import HTMLParser
@@ -25,11 +27,12 @@ import httpx
 
 from fomo_labs.collectors.base import (
     CollectorConnectionError,
+    CollectorDeadlineExceededError,
     CollectorFetchError,
     CollectorTimeoutError,
     CollectorValidationError,
 )
-from fomo_labs.core.logging import get_logger
+from fomo_labs.core.logging import get_logger, sanitize_for_log
 
 DEFAULT_TIMEOUT_SECONDS = 15.0
 DEFAULT_MAX_REDIRECTS = 3
@@ -45,6 +48,51 @@ ResolverFunc = Callable[..., Sequence[tuple[Any, ...]]]
 UrlPolicyFunc = Callable[[str], str]
 
 _default_logger = get_logger("collectors.http")
+
+
+@dataclass(frozen=True)
+class DiscoveryDeadline:
+    """Cooperative monotonic wall-clock deadline shared across a discovery run."""
+
+    deadline_at: float
+    clock: Callable[[], float] = time.monotonic
+
+    def remaining(self) -> float:
+        """Return remaining seconds until deadline (negative once expired)."""
+        return self.deadline_at - self.clock()
+
+    def is_expired(self) -> bool:
+        """Return True when the deadline has been reached or passed."""
+        return self.remaining() <= 0.0
+
+
+_ACTIVE_DEADLINE: contextvars.ContextVar[DiscoveryDeadline | None] = (
+    contextvars.ContextVar("fomo_labs_active_discovery_deadline", default=None)
+)
+
+
+def get_active_deadline() -> DiscoveryDeadline | None:
+    """Return the active DiscoveryDeadline for the current context, if any."""
+    return _ACTIVE_DEADLINE.get()
+
+
+@contextlib.contextmanager
+def discovery_deadline(
+    seconds: float | None,
+    *,
+    clock: Callable[[], float] = time.monotonic,
+) -> Iterator[DiscoveryDeadline | None]:
+    """Bind a cooperative DiscoveryDeadline in the current context safely."""
+    if seconds is None:
+        yield None
+        return
+    validated = validate_timeout(seconds)
+    deadline = DiscoveryDeadline(deadline_at=clock() + validated, clock=clock)
+    token = _ACTIVE_DEADLINE.set(deadline)
+    try:
+        yield deadline
+    finally:
+        _ACTIVE_DEADLINE.reset(token)
 
 
 class _HTMLTextExtractor(HTMLParser):
@@ -306,13 +354,14 @@ def is_allowed_content_type(
     *,
     allowed_content_types: frozenset[str],
     allow_xml_suffix: bool = False,
+    allow_missing_content_type: bool = True,
 ) -> bool:
     """Return True if the HTTP Content-Type is acceptable for the collector."""
     if not content_type_header or not content_type_header.strip():
-        return True
+        return allow_missing_content_type
     media_type = content_type_header.split(";", 1)[0].strip().lower()
     if not media_type:
-        return True
+        return allow_missing_content_type
     if media_type in allowed_content_types:
         return True
     return allow_xml_suffix and media_type.endswith("+xml")
@@ -340,11 +389,14 @@ def read_bounded_body(
     response: httpx.Response,
     *,
     max_response_bytes: int,
+    deadline: DiscoveryDeadline | None = None,
 ) -> bytes:
-    """Stream decoded response bytes and abort if max_response_bytes is exceeded."""
+    """Stream decoded response bytes, aborting on size limit or deadline expiry."""
     chunks: list[bytes] = []
     total_bytes = 0
     for chunk in response.iter_bytes():
+        if deadline is not None and deadline.is_expired():
+            raise CollectorDeadlineExceededError("Discovery deadline exceeded.")
         if not chunk:
             continue
         total_bytes += len(chunk)
@@ -353,6 +405,8 @@ def read_bounded_body(
                 f"Feed response exceeds maximum size of {max_response_bytes} bytes."
             )
         chunks.append(chunk)
+    if deadline is not None and deadline.is_expired():
+        raise CollectorDeadlineExceededError("Discovery deadline exceeded.")
     return b"".join(chunks)
 
 
@@ -415,6 +469,7 @@ def fetch_bounded_response(
     allowed_content_types: frozenset[str],
     resolver: ResolverFunc,
     allow_xml_suffix: bool = False,
+    allow_missing_content_type: bool = True,
     url_policy: UrlPolicyFunc | None = None,
     redirect_url_policy: UrlPolicyFunc | None = None,
     extra_headers: Mapping[str, str] | None = None,
@@ -447,6 +502,7 @@ def fetch_bounded_response(
             allowed_content_types=allowed_content_types,
             resolver=resolver,
             allow_xml_suffix=allow_xml_suffix,
+            allow_missing_content_type=allow_missing_content_type,
             url_policy=url_policy,
             redirect_url_policy=redirect_url_policy,
             extra_headers=extra_headers,
@@ -473,6 +529,7 @@ def fetch_bounded_response(
             allowed_content_types=allowed_content_types,
             resolver=resolver,
             allow_xml_suffix=allow_xml_suffix,
+            allow_missing_content_type=allow_missing_content_type,
             url_policy=url_policy,
             redirect_url_policy=redirect_url_policy,
             extra_headers=extra_headers,
@@ -495,6 +552,7 @@ def fetch_bounded_bytes(
     allowed_content_types: frozenset[str],
     resolver: ResolverFunc,
     allow_xml_suffix: bool = False,
+    allow_missing_content_type: bool = True,
     url_policy: UrlPolicyFunc | None = None,
     redirect_url_policy: UrlPolicyFunc | None = None,
     client: httpx.Client | None = None,
@@ -513,6 +571,7 @@ def fetch_bounded_bytes(
         allowed_content_types=allowed_content_types,
         resolver=resolver,
         allow_xml_suffix=allow_xml_suffix,
+        allow_missing_content_type=allow_missing_content_type,
         url_policy=url_policy,
         redirect_url_policy=redirect_url_policy,
         extra_headers=None,
@@ -538,6 +597,7 @@ def _fetch_with_client(
     allowed_content_types: frozenset[str],
     resolver: ResolverFunc,
     allow_xml_suffix: bool,
+    allow_missing_content_type: bool,
     url_policy: UrlPolicyFunc | None,
     redirect_url_policy: UrlPolicyFunc | None,
     extra_headers: Mapping[str, str] | None,
@@ -549,8 +609,22 @@ def _fetch_with_client(
     """Execute a manual redirect loop and bounded streaming read."""
     current_url = start_url
     initial_origin: tuple[str, str, int] | None = None
+    safe_source_name = sanitize_for_log(source_name)
+    deadline = get_active_deadline()
 
     for redirect_count in range(max_redirects + 1):
+        effective_timeout = timeout
+        if deadline is not None:
+            remaining = deadline.remaining()
+            if remaining <= 0.0:
+                log.warning(
+                    "Discovery deadline exceeded before hop (source=%s, hop=%d).",
+                    safe_source_name,
+                    redirect_count,
+                )
+                raise CollectorDeadlineExceededError("Discovery deadline exceeded.")
+            effective_timeout = min(timeout, remaining)
+
         active_policy = (
             url_policy if redirect_count == 0 else (redirect_url_policy or url_policy)
         )
@@ -572,7 +646,7 @@ def _fetch_with_client(
         safe_url = sanitize_url_for_log(validated_url)
         log.debug(
             "Fetching feed (source=%s, url=%s, hop=%d).",
-            source_name,
+            safe_source_name,
             safe_url,
             redirect_count,
         )
@@ -588,8 +662,12 @@ def _fetch_with_client(
                     validated_url,
                     headers=headers,
                     follow_redirects=False,
+                    timeout=effective_timeout,
                 ) as response,
             ):
+                if deadline is not None and deadline.is_expired():
+                    raise CollectorDeadlineExceededError("Discovery deadline exceeded.")
+
                 if response.status_code in REDIRECT_STATUS_CODES:
                     location = response.headers.get("location", "").strip()
                     if not location:
@@ -629,6 +707,7 @@ def _fetch_with_client(
                     content_type,
                     allowed_content_types=allowed_content_types,
                     allow_xml_suffix=allow_xml_suffix,
+                    allow_missing_content_type=allow_missing_content_type,
                 ):
                     media_type = (content_type or "").split(";", 1)[0].strip()
                     raise CollectorFetchError(
@@ -642,6 +721,7 @@ def _fetch_with_client(
                 payload = read_bounded_body(
                     response,
                     max_response_bytes=max_response_bytes,
+                    deadline=deadline,
                 )
                 captured = _extract_allowlisted_headers(
                     response.headers, response_header_allowlist
@@ -653,18 +733,27 @@ def _fetch_with_client(
                     headers=captured,
                 )
         except httpx.TimeoutException as exc:
+            if deadline is not None and deadline.remaining() <= 0.0:
+                log.warning(
+                    "Discovery deadline exceeded during request (source=%s, url=%s).",
+                    safe_source_name,
+                    safe_url,
+                )
+                raise CollectorDeadlineExceededError(
+                    "Discovery deadline exceeded."
+                ) from exc
             log.warning(
                 "Feed request timed out (source=%s, url=%s).",
-                source_name,
+                safe_source_name,
                 safe_url,
             )
             raise CollectorTimeoutError(
-                f"Feed request timed out after {timeout}s."
+                f"Feed request timed out after {effective_timeout}s."
             ) from exc
         except (httpx.ConnectError, httpx.NetworkError, ConnectionError) as exc:
             log.warning(
                 "Feed connection failed (source=%s, url=%s, error=%s).",
-                source_name,
+                safe_source_name,
                 safe_url,
                 type(exc).__name__,
             )
@@ -674,7 +763,7 @@ def _fetch_with_client(
         except httpx.InvalidURL as exc:
             log.warning(
                 "Feed URL rejected by HTTP client (source=%s, url=%s).",
-                source_name,
+                safe_source_name,
                 safe_url,
             )
             raise CollectorValidationError("URL is malformed or invalid.") from exc
@@ -684,7 +773,7 @@ def _fetch_with_client(
             ) and "Invalid URL in location header" in str(exc):
                 log.warning(
                     "Redirect URL is malformed (source=%s, url=%s).",
-                    source_name,
+                    safe_source_name,
                     safe_url,
                 )
                 raise CollectorValidationError(
@@ -692,7 +781,7 @@ def _fetch_with_client(
                 ) from exc
             log.warning(
                 "Feed HTTP error (source=%s, url=%s, error=%s).",
-                source_name,
+                safe_source_name,
                 safe_url,
                 type(exc).__name__,
             )

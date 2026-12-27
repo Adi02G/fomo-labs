@@ -20,6 +20,7 @@ from pydantic import ValidationError
 
 from fomo_labs.collectors.base import (
     Collector,
+    CollectorDeadlineExceededError,
     CollectorParseError,
     CollectorValidationError,
 )
@@ -31,6 +32,7 @@ from fomo_labs.collectors.http import (
     UrlPolicyFunc,
     clean_text,
     fetch_bounded_response,
+    get_active_deadline,
     sanitize_url_for_log,
     validate_external_http_url,
     validate_non_negative_int,
@@ -134,6 +136,7 @@ class RequestThrottle:
     def acquire(self, min_interval_seconds: float) -> Iterator[None]:
         """Acquire exclusive request ownership in FIFO order after cooldown."""
         interval = _validate_non_negative_interval(min_interval_seconds)
+        deadline = get_active_deadline()
         ticket = object()
 
         with self._condition:
@@ -141,12 +144,32 @@ class RequestThrottle:
             try:
                 while True:
                     while self._active_waiters[0] is not ticket or self._in_flight:
-                        self._condition.wait()
+                        if deadline is None:
+                            self._condition.wait()
+                        else:
+                            remaining_wait = deadline.remaining()
+                            if remaining_wait <= 0.0:
+                                raise CollectorDeadlineExceededError(
+                                    "Discovery deadline exceeded."
+                                )
+                            self._condition.wait(timeout=remaining_wait)
+
+                    if deadline is not None and deadline.is_expired():
+                        raise CollectorDeadlineExceededError(
+                            "Discovery deadline exceeded."
+                        )
 
                     if interval > 0.0 and self._last_completed_at is not None:
                         elapsed = self._clock() - self._last_completed_at
                         if elapsed < interval:
                             remaining = interval - elapsed
+                            if (
+                                deadline is not None
+                                and remaining > deadline.remaining()
+                            ):
+                                raise CollectorDeadlineExceededError(
+                                    "Discovery deadline exceeded."
+                                )
                             # Release condition lock while sleeping; ticket stays
                             # at index 0 and _in_flight stays False so FIFO holds.
                             self._condition.release()
@@ -626,6 +649,7 @@ class ArxivCollector(Collector):
             accept=ARXIV_ACCEPT_HEADER,
             allowed_content_types=_ALLOWED_CONTENT_TYPES,
             allow_xml_suffix=True,
+            allow_missing_content_type=False,
             resolver=self._resolver,
             url_policy=policy,
             redirect_url_policy=policy,

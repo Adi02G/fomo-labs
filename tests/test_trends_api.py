@@ -348,3 +348,31 @@ def test_discover_endpoint_duplicate_sources_and_unhandled_500() -> None:
     assert boom_resp.status_code == 500
     assert boom_resp.json() == {"detail": "Internal server error."}
     assert "internal secret" not in boom_resp.text
+
+
+def test_discover_endpoint_validates_keywords_deadline_and_source_name() -> None:
+    """API rejects oversized keywords, bad deadline_seconds, and control chars."""
+    application = create_app()
+    invalid_bodies = [
+        {"sources": [_rss_payload()], "deadline_seconds": 0},
+        {"sources": [_rss_payload()], "deadline_seconds": -5},
+        {"sources": [_rss_payload()], "deadline_seconds": 301},
+        {"sources": [_rss_payload()], "deadline_seconds": True},
+        {"sources": [_rss_payload()], "deadline_seconds": "10"},
+        {
+            "sources": [_rss_payload()],
+            "config": {"interest_keywords": [f"k{i}" for i in range(51)]},
+        },
+        {
+            "sources": [_rss_payload()],
+            "config": {"interest_keywords": ["a" * 65]},
+        },
+        {
+            "sources": [{**_rss_payload(), "name": "Bad\nName"}],
+        },
+    ]
+
+    with TestClient(application) as client:
+        for body in invalid_bodies:
+            resp = client.post("/api/trends/discover", json=body)
+            assert resp.status_code == 422

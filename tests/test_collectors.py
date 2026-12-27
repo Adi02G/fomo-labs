@@ -762,3 +762,131 @@ def test_default_client_disables_redirects_and_trust_env() -> None:
         trust_env=False,
     )
     mock_client_instance.__exit__.assert_called_once()
+
+
+def test_timeout_before_deadline_vs_deadline_expiry_and_slow_drip() -> None:
+    """Timeout classification uses actual remaining time, not deadline_clamped."""
+    from fomo_labs.collectors.base import (
+        CollectorDeadlineExceededError,
+        CollectorTimeoutError,
+    )
+    from fomo_labs.collectors.http import discovery_deadline
+
+    fake_now = 0.0
+
+    def fake_clock() -> float:
+        return fake_now
+
+    # Case 1: clamped effective_timeout (14s < 15s), but ReadTimeout occurs at t=0.5s.
+    def early_timeout(request: httpx.Request) -> httpx.Response:
+        nonlocal fake_now
+        fake_now = 0.5
+        raise httpx.ReadTimeout("early remote timeout")
+
+    with (
+        _mock_client(early_timeout) as client,
+        discovery_deadline(14.0, clock=fake_clock),
+    ):
+        collector = RSSCollector(timeout=15.0, client=client, resolver=_make_resolver())
+        with pytest.raises(CollectorTimeoutError) as exc_info:
+            collector.collect(_make_source())
+        assert not isinstance(exc_info.value, CollectorDeadlineExceededError)
+
+    # Case 2: ReadTimeout with 20 ms remaining -> ordinary CollectorTimeoutError.
+    fake_now = 0.0
+
+    def positive_remaining_timeout(request: httpx.Request) -> httpx.Response:
+        nonlocal fake_now
+        fake_now = 1.98
+        raise httpx.ReadTimeout("timeout with 20ms remaining")
+
+    with (
+        _mock_client(positive_remaining_timeout) as client,
+        discovery_deadline(2.0, clock=fake_clock),
+    ):
+        collector = RSSCollector(timeout=15.0, client=client, resolver=_make_resolver())
+        with pytest.raises(CollectorTimeoutError) as exc_info:
+            collector.collect(_make_source())
+        assert not isinstance(exc_info.value, CollectorDeadlineExceededError)
+
+    # Case 3: ReadTimeout occurs after deadline passed (remaining=-0.05s) -> deadline.
+    fake_now = 0.0
+
+    def late_timeout(request: httpx.Request) -> httpx.Response:
+        nonlocal fake_now
+        fake_now = 2.05
+        raise httpx.ReadTimeout("past deadline")
+
+    with (
+        _mock_client(late_timeout) as client,
+        discovery_deadline(2.0, clock=fake_clock),
+    ):
+        collector = RSSCollector(timeout=15.0, client=client, resolver=_make_resolver())
+        with pytest.raises(CollectorDeadlineExceededError):
+            collector.collect(_make_source())
+
+    # Case 4: Slow-drip response stream aborts between chunks and closes stream.
+    fake_now = 0.0
+    stream_closed = False
+
+    class _SlowDripStream(httpx.SyncByteStream):
+        def __iter__(self):
+            nonlocal fake_now
+            yield b"<rss>"
+            fake_now = 3.0
+            yield b"<channel/></rss>"
+
+        def close(self) -> None:
+            nonlocal stream_closed
+            stream_closed = True
+
+    def drip_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "application/rss+xml"},
+            stream=_SlowDripStream(),
+        )
+
+    with (
+        _mock_client(drip_handler) as client,
+        discovery_deadline(2.0, clock=fake_clock),
+    ):
+        collector = RSSCollector(timeout=15.0, client=client, resolver=_make_resolver())
+        with pytest.raises(CollectorDeadlineExceededError):
+            collector.collect(_make_source())
+    assert stream_closed is True
+
+
+def test_rss_still_allows_absent_content_type_and_sanitizes_log_name(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """RSS keeps absent Content-Type support; http.py escapes control chars in logs."""
+    import logging
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=SAMPLE_RSS_FEED)
+
+    with _mock_client(handler) as client:
+        collector = RSSCollector(client=client, resolver=_make_resolver())
+        items = collector.collect(_make_source())
+    assert len(items) == 3
+
+    evil_source = Source.model_construct(
+        name="RSS\r\nFAKE",
+        source_type=SourceType.RSS,
+        base_url=_make_source().base_url,
+        enabled=True,
+    )
+    with (
+        caplog.at_level(logging.DEBUG, logger="fomo_labs.collectors.rss"),
+        _mock_client(handler) as client,
+    ):
+        collector = RSSCollector(client=client, resolver=_make_resolver())
+        collector.collect(evil_source)
+
+    http_messages = [
+        rec.getMessage() for rec in caplog.records if rec.filename == "http.py"
+    ]
+    assert http_messages
+    assert all("RSS\r\nFAKE" not in msg for msg in http_messages)
+    assert any("RSS\\r\\nFAKE" in msg for msg in http_messages)

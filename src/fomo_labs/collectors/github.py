@@ -15,6 +15,7 @@ from pydantic import SecretStr, ValidationError
 
 from fomo_labs.collectors.base import (
     Collector,
+    CollectorDeadlineExceededError,
     CollectorFetchError,
     CollectorParseError,
     CollectorRateLimitError,
@@ -28,6 +29,7 @@ from fomo_labs.collectors.http import (
     UrlPolicyFunc,
     clean_text,
     fetch_bounded_response,
+    get_active_deadline,
     sanitize_url_for_log,
     validate_external_http_url,
     validate_non_negative_int,
@@ -513,6 +515,12 @@ class GitHubCollector(Collector):
                 break
             if current_page * effective_per_page > GITHUB_SEARCH_MAX_RESULTS:
                 break
+            active_deadline = get_active_deadline()
+            if active_deadline is not None and active_deadline.is_expired():
+                raise CollectorDeadlineExceededError(
+                    "Discovery deadline exceeded.",
+                    partial_items=items,
+                )
 
             page_url = _build_canonical_search_url(
                 params,
@@ -525,25 +533,32 @@ class GitHubCollector(Collector):
                 expected_page=current_page,
             )
 
-            response = fetch_bounded_response(
-                start_url=page_url,
-                source_name=source.name,
-                timeout=self.timeout,
-                max_response_bytes=self.max_response_bytes,
-                max_redirects=self.max_redirects,
-                user_agent=self.user_agent,
-                accept=GITHUB_ACCEPT_HEADER,
-                allowed_content_types=_ALLOWED_CONTENT_TYPES,
-                resolver=self._resolver,
-                url_policy=policy,
-                redirect_url_policy=policy,
-                extra_headers=self._request_headers(),
-                response_header_allowlist=_RATE_LIMIT_HEADERS,
-                raise_for_status=False,
-                client=self._client,
-                client_factory=httpx.Client,
-                log=logger,
-            )
+            try:
+                response = fetch_bounded_response(
+                    start_url=page_url,
+                    source_name=source.name,
+                    timeout=self.timeout,
+                    max_response_bytes=self.max_response_bytes,
+                    max_redirects=self.max_redirects,
+                    user_agent=self.user_agent,
+                    accept=GITHUB_ACCEPT_HEADER,
+                    allowed_content_types=_ALLOWED_CONTENT_TYPES,
+                    allow_missing_content_type=False,
+                    resolver=self._resolver,
+                    url_policy=policy,
+                    redirect_url_policy=policy,
+                    extra_headers=self._request_headers(),
+                    response_header_allowlist=_RATE_LIMIT_HEADERS,
+                    raise_for_status=False,
+                    client=self._client,
+                    client_factory=httpx.Client,
+                    log=logger,
+                )
+            except CollectorDeadlineExceededError as exc:
+                raise CollectorDeadlineExceededError(
+                    str(exc),
+                    partial_items=items,
+                ) from exc
             pages_fetched += 1
 
             remaining = _parse_header_non_negative_int(

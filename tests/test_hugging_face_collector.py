@@ -878,3 +878,16 @@ def test_five_source_pipeline_with_hugging_face_and_partial_failure() -> None:
         assert partial.succeeded_source_count == 4
         assert partial.failed_source_count == 1
         assert partial.source_outcomes[4].error_code == "rate_limited"
+
+
+def test_hugging_face_rejects_missing_content_type() -> None:
+    """Official Hugging Face API must return an explicit JSON Content-Type."""
+    for headers in ({}, {"Content-Type": "   "}, {"Content-Type": "; charset=utf-8"}):
+        with _mock_client(
+            lambda _, _h=headers: httpx.Response(200, headers=_h, content=b"[]")
+        ) as client:
+            collector = HuggingFaceCollector(client=client, resolver=_make_resolver())
+            with pytest.raises(
+                CollectorFetchError, match="Unsupported feed Content-Type"
+            ):
+                collector.collect(_make_source(MODELS_URL))

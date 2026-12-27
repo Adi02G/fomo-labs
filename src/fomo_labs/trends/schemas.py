@@ -17,6 +17,9 @@ from pydantic import (
 
 from fomo_labs.models import ContentCategory, ContentItem
 
+MAX_KEYWORDS = 50
+MAX_KEYWORD_LENGTH = 64
+
 
 def _coerce_strict_finite_float(value: object, *, name: str) -> float:
     """Validate that value is a finite non-boolean numeric value."""
@@ -51,11 +54,19 @@ def _normalize_keywords(value: object) -> tuple[str, ...]:
         raise ValueError("Keywords must be a sequence of strings, not a single string.")
     if not isinstance(value, (list, tuple, set, frozenset)):
         raise ValueError("Keywords must be a sequence of strings.")
+    if len(value) > MAX_KEYWORDS:
+        raise ValueError(f"Keywords must contain at most {MAX_KEYWORDS} entries.")
     normalized: set[str] = set()
     for entry in value:
         if not isinstance(entry, str):
             raise ValueError("Every keyword must be a string.")
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in entry):
+            raise ValueError("Keywords must not contain ASCII control characters.")
         cleaned = entry.strip().casefold()
+        if len(cleaned) > MAX_KEYWORD_LENGTH:
+            raise ValueError(
+                f"Each keyword must be at most {MAX_KEYWORD_LENGTH} characters."
+            )
         if cleaned:
             normalized.add(cleaned)
     return tuple(sorted(normalized))

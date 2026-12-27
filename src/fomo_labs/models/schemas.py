@@ -6,6 +6,7 @@ from typing import Annotated
 from pydantic import (
     AwareDatetime,
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     HttpUrl,
@@ -15,6 +16,20 @@ from pydantic import (
 from fomo_labs.models.enums import ContentCategory, ContentType, SourceType
 
 NonEmptyStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
+def _reject_control_chars(value: object) -> object:
+    """Reject ASCII control characters (0x00-0x1F or 0x7F) before stripping."""
+    if isinstance(value, str) and any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        raise ValueError("Value must not contain ASCII control characters.")
+    return value
+
+
+SafeNameStr = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1),
+    BeforeValidator(_reject_control_chars),
+]
 
 
 def _utc_now() -> datetime:
@@ -38,7 +53,7 @@ class Source(_FomoLabsSchema):
         default=None,
         description="Optional unique identifier for the source.",
     )
-    name: NonEmptyStr = Field(
+    name: SafeNameStr = Field(
         description="Human-readable name of the external source.",
     )
     source_type: SourceType = Field(
@@ -67,7 +82,7 @@ class ContentItem(_FomoLabsSchema):
         default=None,
         description="Optional summary or excerpt of the content item.",
     )
-    source_name: NonEmptyStr = Field(
+    source_name: SafeNameStr = Field(
         description="Human-readable name of the source where the item was found.",
     )
     source_url: HttpUrl = Field(

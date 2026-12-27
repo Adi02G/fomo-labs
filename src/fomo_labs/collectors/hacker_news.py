@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from fomo_labs.collectors.base import (
     Collector,
     CollectorConnectionError,
+    CollectorDeadlineExceededError,
     CollectorFetchError,
     CollectorParseError,
     CollectorTimeoutError,
@@ -25,6 +26,7 @@ from fomo_labs.collectors.http import (
     UrlPolicyFunc,
     clean_text,
     fetch_bounded_bytes,
+    get_active_deadline,
     sanitize_url_for_log,
     validate_external_http_url,
     validate_non_negative_int,
@@ -333,6 +335,13 @@ class HackerNewsCollector(Collector):
         consecutive_errors = 0
 
         for item_id in candidate_ids:
+            active_deadline = get_active_deadline()
+            if active_deadline is not None and active_deadline.is_expired():
+                raise CollectorDeadlineExceededError(
+                    "Discovery deadline exceeded.",
+                    partial_items=items,
+                )
+
             item_path = f"/v0/item/{item_id}.json"
             item_url = f"{HN_API_SCHEME}://{HN_API_HOST}{item_path}"
             item_policy = _make_exact_path_policy(item_path)
@@ -348,6 +357,11 @@ class HackerNewsCollector(Collector):
                     raise CollectorParseError(
                         "Hacker News item response must be a JSON object or null."
                     )
+            except CollectorDeadlineExceededError as exc:
+                raise CollectorDeadlineExceededError(
+                    str(exc),
+                    partial_items=items,
+                ) from exc
             except CollectorValidationError:
                 logger.warning(
                     "Aborting Hacker News collection due to validation error "

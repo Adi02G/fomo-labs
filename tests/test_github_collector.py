@@ -780,3 +780,67 @@ def test_regression_retry_after_http_date_and_oversized_headers_on_403_429() -> 
             collector.collect(_make_source())
         assert not isinstance(exc_info3.value, CollectorRateLimitError)
         assert "malformed-secret-value" not in str(exc_info3.value)
+
+
+def test_github_rejects_missing_content_type_and_stops_pagination_on_deadline() -> None:
+    """GitHub requires explicit Content-Type and preserves partial items on deadline."""
+    from fomo_labs.collectors.base import CollectorDeadlineExceededError
+    from fomo_labs.collectors.http import discovery_deadline
+
+    with _mock_client(lambda _: httpx.Response(200, content=b'{"items": []}')) as c:
+        collector = GitHubCollector(token=None, client=c, resolver=_make_resolver())
+        with pytest.raises(CollectorFetchError, match="Unsupported feed Content-Type"):
+            collector.collect(_make_source())
+
+    fake_now = 0.0
+    pages_requested: list[str] = []
+
+    def fake_clock() -> float:
+        return fake_now
+
+    def paged_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal fake_now
+        page = request.url.params.get("page", "")
+        pages_requested.append(page)
+        if page == "2":
+            fake_now = 5.0  # expire deadline while fetching page 2
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "application/json"},
+            content=json.dumps(
+                {
+                    "total_count": 20,
+                    "items": [
+                        {
+                            "id": int(page or "1"),
+                            "full_name": f"org/repo-{page}",
+                            "html_url": f"https://github.com/org/repo-{page}",
+                            "description": f"Repo {page}.",
+                            "pushed_at": "2026-12-24T11:00:00Z",
+                        }
+                    ],
+                }
+            ).encode("utf-8"),
+        )
+
+    with (
+        _mock_client(paged_handler) as c,
+        discovery_deadline(4.0, clock=fake_clock),
+    ):
+        collector = GitHubCollector(
+            token=None,
+            max_items=2,
+            max_pages=2,
+            client=c,
+            resolver=_make_resolver(),
+        )
+        with pytest.raises(CollectorDeadlineExceededError) as exc_info:
+            collector.collect(
+                _make_source(
+                    "https://api.github.com/search/repositories"
+                    "?q=language:python&per_page=1&page=1"
+                )
+            )
+
+    assert pages_requested == ["1", "2"]
+    assert [item.title for item in exc_info.value.partial_items] == ["org/repo-1"]

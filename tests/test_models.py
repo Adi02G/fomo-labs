@@ -239,3 +239,42 @@ def test_schemas_support_from_attributes_without_sqlalchemy() -> None:
     assert source.id == "src-gh"
     assert source.source_type is SourceType.GITHUB
     assert source.enabled is False
+
+
+@pytest.mark.parametrize(
+    "bad_name",
+    [
+        "Bad\nName",
+        "Bad\r\nName",
+        "Bad\x00Name",
+        "Bad\x7f",
+        "\rGood",
+        "Good\r",
+        "\nGood",
+        "Good\n",
+        "\tGood",
+        "Good\t",
+        "Good\r\n",
+    ],
+)
+def test_source_and_content_item_reject_control_chars_in_names(
+    bad_name: str,
+) -> None:
+    """Control characters in source names must be rejected before stripping."""
+    with pytest.raises(ValidationError, match="control characters"):
+        Source(**{**_valid_source_payload(), "name": bad_name})
+
+    with pytest.raises(ValidationError, match="control characters"):
+        ContentItem(**{**_valid_content_item_payload(), "source_name": bad_name})
+
+
+def test_safe_name_str_preserves_space_stripping_for_valid_names() -> None:
+    """Valid source names still trim outer spaces while rejecting empty strings."""
+    source = Source(**{**_valid_source_payload(), "name": "  Valid Source  "})
+    item = ContentItem(
+        **{**_valid_content_item_payload(), "source_name": "  Valid Source  "}
+    )
+    assert source.name == "Valid Source"
+    assert item.source_name == "Valid Source"
+    with pytest.raises(ValidationError):
+        Source(**{**_valid_source_payload(), "name": "   "})

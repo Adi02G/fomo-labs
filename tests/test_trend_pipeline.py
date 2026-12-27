@@ -440,3 +440,94 @@ def test_unexpected_exception_propagates_and_invalid_bounds_raise() -> None:
             retained_item_count=1,
             truncated=False,
         )
+
+
+def test_discovery_deadline_preserves_partials_and_resets_contextvar(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Expired deadline preserves partial items, marks timeouts, and resets context."""
+    from fomo_labs.collectors.base import CollectorDeadlineExceededError
+    from fomo_labs.collectors.http import get_active_deadline
+
+    fake_now = 0.0
+
+    def fake_clock() -> float:
+        return fake_now
+
+    item_1 = ContentItem(
+        title="Item From Source 1",
+        source_name="RSS One",
+        source_url="https://example.com/1",
+        category="ai",
+        content_type="article",
+        published_at=REF_TIME,
+        discovered_at=REF_TIME,
+    )
+    partial_item = ContentItem(
+        title="Partial Item From HN",
+        source_name="HN Two",
+        source_url="https://example.com/partial",
+        category="ai",
+        content_type="discussion",
+        published_at=REF_TIME,
+        discovered_at=REF_TIME,
+    )
+
+    class _AdvancingCollector(Collector):
+        def __init__(self, result: list[ContentItem] | Exception, dt: float) -> None:
+            self.result = result
+            self.dt = dt
+            self.calls = 0
+
+        def collect(self, source: Source) -> list[ContentItem]:
+            nonlocal fake_now
+            self.calls += 1
+            fake_now += self.dt
+            if isinstance(self.result, Exception):
+                raise self.result
+            return list(self.result)
+
+    s1 = _AdvancingCollector([item_1], dt=2.0)
+    s2 = _AdvancingCollector(
+        CollectorDeadlineExceededError(
+            "Discovery deadline exceeded.", partial_items=[partial_item]
+        ),
+        dt=5.0,
+    )
+    s3_src = _rss_source(name="RSS Three")
+    evil_src = Source.model_construct(
+        name="Bad\r\nFAKE LOG",
+        source_type=SourceType.RSS,
+        base_url=_rss_source().base_url,
+        enabled=True,
+    )
+
+    with caplog.at_level(logging.WARNING, logger="fomo_labs.trends.pipeline"):
+        report = run_discovery(
+            [_rss_source(name="RSS One"), _hn_source(name="HN Two"), s3_src, evil_src],
+            collectors={SourceType.RSS: s1, SourceType.HACKER_NEWS: s2},
+            deadline_seconds=5.0,
+            clock=fake_clock,
+            reference_time=REF_TIME,
+        )
+
+    assert get_active_deadline() is None
+    assert s1.calls == 1  # s3 and evil_src must NOT have been called
+    assert report.overall_status == "partial"
+    assert report.succeeded_source_count == 1
+    assert report.failed_source_count == 3
+    assert report.report.input_item_count == 2
+    assert report.source_outcomes[1].error_code == "timeout"
+    assert report.source_outcomes[1].message == "Discovery deadline exceeded."
+    assert report.source_outcomes[1].item_count == 1
+    assert report.source_outcomes[1].retained_item_count == 1
+    assert report.source_outcomes[2].error_code == "timeout"
+    assert report.source_outcomes[2].message == "Discovery deadline exceeded."
+    assert "Bad\r\nFAKE LOG" not in caplog.text
+    assert "Bad\\r\\nFAKE LOG" in caplog.text
+    _assert_outcome_reconciliation(report)
+
+    with pytest.raises(ValueError, match="deadline_seconds"):
+        run_discovery([_rss_source()], deadline_seconds=301.0)
+    with pytest.raises(ValueError, match="deadline_seconds"):
+        run_discovery([_rss_source()], deadline_seconds=float("nan"))

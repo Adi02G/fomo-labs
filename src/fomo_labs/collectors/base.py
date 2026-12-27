@@ -1,6 +1,7 @@
 """Source-independent collector interface and exception hierarchy."""
 
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from datetime import UTC, datetime
 
 from fomo_labs.models import ContentItem, Source
@@ -20,6 +21,19 @@ class CollectorConnectionError(CollectorError):
 
 class CollectorTimeoutError(CollectorError):
     """Raised when a request to a remote source times out."""
+
+
+class CollectorDeadlineExceededError(CollectorTimeoutError):
+    """Raised when the overall discovery deadline expires during collection."""
+
+    def __init__(
+        self,
+        message: str = "Discovery deadline exceeded.",
+        *,
+        partial_items: Sequence[ContentItem] = (),
+    ) -> None:
+        super().__init__(message)
+        self.partial_items: tuple[ContentItem, ...] = tuple(partial_items)
 
 
 class CollectorFetchError(CollectorError):

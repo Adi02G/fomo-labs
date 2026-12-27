@@ -1,5 +1,6 @@
 """Pure deterministic cluster-level trend scoring engine."""
 
+import functools
 import re
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -31,19 +32,13 @@ def _neg_utc_tuple(value: datetime | None) -> tuple[int, int, int, int, int]:
     return (-utc.toordinal(), -utc.hour, -utc.minute, -utc.second, -utc.microsecond)
 
 
-_KEYWORD_PATTERN_CACHE: dict[str, re.Pattern[str]] = {}
-
-
+@functools.lru_cache(maxsize=512)
 def _compile_keyword_pattern(keyword: str) -> re.Pattern[str]:
-    """Compile a cached boundary-safe case-insensitive regex for a keyword."""
-    pattern = _KEYWORD_PATTERN_CACHE.get(keyword)
-    if pattern is None:
-        pattern = re.compile(
-            rf"(?<![a-z0-9]){re.escape(keyword)}(?![a-z0-9])",
-            re.IGNORECASE,
-        )
-        _KEYWORD_PATTERN_CACHE[keyword] = pattern
-    return pattern
+    """Compile a bounded cached boundary-safe case-insensitive keyword regex."""
+    return re.compile(
+        rf"(?<![a-z0-9]){re.escape(keyword)}(?![a-z0-9])",
+        re.IGNORECASE,
+    )
 
 
 def _matches_keyword(text: str, keyword: str) -> bool:

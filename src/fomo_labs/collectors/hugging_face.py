@@ -652,6 +652,7 @@ class HuggingFaceCollector(Collector):
             accept=HUGGING_FACE_ACCEPT_HEADER,
             allowed_content_types=_ALLOWED_CONTENT_TYPES,
             allow_xml_suffix=False,
+            allow_missing_content_type=False,
             url_policy=_make_endpoint_pin_policy(req.canonical_url),
             resolver=self._resolver,
             response_header_allowlist=_RATE_LIMIT_HEADERS,

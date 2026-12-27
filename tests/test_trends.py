@@ -756,3 +756,23 @@ def test_topic_cluster_rejects_inconsistent_counts() -> None:
             duplicate_count=0,
             member_count=2,
         )
+
+
+def test_keyword_limits_and_lru_cache_bound() -> None:
+    """Keyword count/length/control chars are enforced and regex cache is bounded."""
+    from fomo_labs.trends.scoring import _compile_keyword_pattern
+
+    # Boundary allowed: 50 keywords of 64 characters.
+    valid_keywords = [f"{i:02d}" + "a" * 62 for i in range(50)]
+    cfg = TrendConfig(interest_keywords=valid_keywords)
+    assert len(cfg.interest_keywords) == 50
+
+    with pytest.raises(ValidationError, match="at most 50"):
+        TrendConfig(interest_keywords=[f"kw{i}" for i in range(51)])
+    with pytest.raises(ValidationError, match="at most 64"):
+        TrendConfig(interest_keywords=["x" * 65])
+    with pytest.raises(ValidationError, match="control characters"):
+        TrendConfig(excluded_keywords=["bad\nkw"])
+
+    cache_info = _compile_keyword_pattern.cache_info()
+    assert cache_info.maxsize == 512

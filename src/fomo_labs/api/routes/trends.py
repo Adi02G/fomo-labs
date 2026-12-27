@@ -1,5 +1,6 @@
 """FastAPI endpoint exposing synchronous multi-source trend discovery."""
 
+import math
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import Annotated
@@ -17,8 +18,10 @@ from pydantic import (
 from fomo_labs.collectors import Collector
 from fomo_labs.models import ContentItem, Source, SourceType
 from fomo_labs.trends.pipeline import (
+    DEFAULT_DISCOVERY_DEADLINE_SECONDS,
     DEFAULT_MAX_ITEMS_PER_SOURCE,
     DEFAULT_MAX_TOTAL_ITEMS,
+    MAX_DISCOVERY_DEADLINE_SECONDS,
     MAX_ITEMS_PER_SOURCE,
     MAX_SEEN_HISTORY_ITEMS,
     MAX_SOURCES_PER_REQUEST,
@@ -53,6 +56,29 @@ def _strict_int_bounds(name: str, minimum: int, maximum: int) -> BeforeValidator
     return BeforeValidator(_validate)
 
 
+def _strict_float_bounds(name: str, maximum: float) -> BeforeValidator:
+    """Reject booleans, non-finite numbers, strings, and out-of-range deadlines."""
+
+    def _validate(value: object) -> float:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(
+                f"{name} must be a finite number greater than 0 and <= {maximum}."
+            )
+        try:
+            numeric = float(value)
+        except OverflowError as exc:
+            raise ValueError(
+                f"{name} must be a finite number greater than 0 and <= {maximum}."
+            ) from exc
+        if not math.isfinite(numeric) or numeric <= 0.0 or numeric > maximum:
+            raise ValueError(
+                f"{name} must be a finite number greater than 0 and <= {maximum}."
+            )
+        return numeric
+
+    return BeforeValidator(_validate)
+
+
 class TrendDiscoveryRequest(BaseModel):
     """Strict request payload for POST /api/trends/discover."""
 
@@ -75,6 +101,10 @@ class TrendDiscoveryRequest(BaseModel):
         int,
         _strict_int_bounds("max_total_items", 1, MAX_TOTAL_ITEMS),
     ] = DEFAULT_MAX_TOTAL_ITEMS
+    deadline_seconds: Annotated[
+        float,
+        _strict_float_bounds("deadline_seconds", MAX_DISCOVERY_DEADLINE_SECONDS),
+    ] = DEFAULT_DISCOVERY_DEADLINE_SECONDS
     reference_time: AwareDatetime | None = Field(
         default=None,
         description="Optional timezone-aware UTC reference time for recency scoring.",
@@ -133,4 +163,5 @@ def discover_trends(
         max_total_items=payload.max_total_items,
         reference_time=payload.reference_time,
         seen_history=payload.seen_history,
+        deadline_seconds=payload.deadline_seconds,
     )
