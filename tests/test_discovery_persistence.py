@@ -2,6 +2,7 @@
 
 import hashlib
 import itertools
+import logging
 import sqlite3
 import subprocess
 import sys
@@ -14,7 +15,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from pydantic import ValidationError
 from sqlalchemy import event, inspect, select
-from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.exc import IntegrityError, OperationalError, StatementError
 from sqlalchemy.orm import sessionmaker
 
 from fomo_labs.database import (
@@ -114,7 +115,7 @@ def test_schema_utc_datetime_check_constraint_and_cascade_delete() -> None:
                 updated_at=T0,
             )
             session.add(bad_item)
-            with pytest.raises(Exception, match="timezone-aware"):
+            with pytest.raises(StatementError, match="timezone-aware"):
                 session.commit()
             session.rollback()
 
@@ -1062,3 +1063,215 @@ def test_postgresql_advisory_lock_and_for_update_savepoint_paths() -> None:
             assert existing.discovery_count >= 2
     finally:
         eng.dispose()
+
+
+def test_postgresql_non_unique_integrity_error_is_not_masked(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """When savepoint recovery finds no conflicting row, re-raise IntegrityError."""
+    # 1. Item savepoint recovery path.
+    eng, factory = _sqlite_session_factory()
+    try:
+        with factory() as session:
+            repo = DiscoveryRepository(session)
+            pg_conn = MagicMock()
+            pg_conn.dialect.name = "postgresql"
+            mock_res = MagicMock()
+            mock_res.all.return_value = []
+            mock_res.one_or_none.return_value = None
+            injected_item_error = IntegrityError(
+                "INSERT", {}, Exception("check failed")
+            )
+
+            with (
+                caplog.at_level(
+                    logging.WARNING, logger="fomo_labs.database.repository"
+                ),
+                patch.object(session, "connection", return_value=pg_conn),
+                patch.object(session, "scalars", return_value=mock_res),
+                patch.object(session, "flush", side_effect=injected_item_error),
+                patch.object(session, "begin_nested") as mock_nested,
+                pytest.raises(PersistenceError, match="Failed to persist") as exc_info,
+            ):
+                mock_nested.return_value.__enter__.return_value = None
+                mock_nested.return_value.__exit__.return_value = False
+                repo.record_discoveries([_make_record()])
+
+            mock_nested.assert_called_once()
+            mock_res.one_or_none.assert_called_once()
+            assert exc_info.value.__cause__ is injected_item_error
+            assert "IntegrityError" in caplog.text
+            assert "NoResultFound" not in caplog.text
+            assert session.in_transaction() is False
+    finally:
+        eng.dispose()
+
+    # 2. Source-sighting savepoint recovery path.
+    caplog.clear()
+    eng2, factory2 = _sqlite_session_factory()
+    try:
+        with factory2() as session:
+            repo = DiscoveryRepository(session)
+            repo.record_discoveries([_make_record()])
+            seeded_item_id = session.scalars(select(DiscoveredItem.id)).one()
+            session.rollback()
+
+            pg_conn = MagicMock()
+            pg_conn.dialect.name = "postgresql"
+            orig_scalars = session.scalars
+            injected_sighting_error = IntegrityError(
+                "INSERT", {}, Exception("fk failed")
+            )
+            flush_failed = False
+            sighting_recovery_reached = False
+            item_lookup_matched = False
+            recovery_res = MagicMock()
+            recovery_res.one_or_none.return_value = None
+
+            def _is_table_for_update(stmt: object, table_name: str) -> bool:
+                froms = getattr(stmt, "get_final_froms", None)
+                if froms is None:
+                    return False
+                has_table = any(
+                    getattr(source, "name", None) == table_name for source in froms()
+                )
+                return has_table and getattr(stmt, "_for_update_arg", None) is not None
+
+            def _fake_scalars(stmt):
+                nonlocal item_lookup_matched, sighting_recovery_reached
+                if _is_table_for_update(stmt, "discovered_items"):
+                    item_lookup_matched = True
+                    return orig_scalars(stmt)
+                if _is_table_for_update(stmt, "discovered_item_sources"):
+                    if flush_failed:
+                        sighting_recovery_reached = True
+                        return recovery_res
+                    empty_res = MagicMock()
+                    empty_res.all.return_value = []
+                    return empty_res
+                return orig_scalars(stmt)
+
+            def _fail_sighting_flush() -> None:
+                nonlocal flush_failed
+                flush_failed = True
+                raise injected_sighting_error
+
+            with (
+                caplog.at_level(
+                    logging.WARNING, logger="fomo_labs.database.repository"
+                ),
+                patch.object(session, "connection", return_value=pg_conn),
+                patch.object(session, "scalars", side_effect=_fake_scalars),
+                patch.object(session, "flush", side_effect=_fail_sighting_flush),
+                patch.object(session, "begin_nested") as mock_nested,
+                pytest.raises(PersistenceError, match="Failed to persist") as exc_info,
+            ):
+                mock_nested.return_value.__enter__.return_value = None
+                mock_nested.return_value.__exit__.return_value = False
+                repo.record_discoveries(
+                    [
+                        _make_record(
+                            source_name="Second Source",
+                            source_type=SourceType.HACKER_NEWS,
+                            source_url="https://example.com/post?ref=hn",
+                        )
+                    ]
+                )
+
+            assert item_lookup_matched is True
+            mock_nested.assert_called_once()
+            assert sighting_recovery_reached is True
+            recovery_res.one_or_none.assert_called_once()
+            assert exc_info.value.__cause__ is injected_sighting_error
+            assert "IntegrityError" in caplog.text
+            assert "NoResultFound" not in caplog.text
+            assert session.in_transaction() is False
+
+            # Verify the pre-existing item and its original sighting remain persisted.
+            persisted_items = session.scalars(select(DiscoveredItem)).all()
+            assert len(persisted_items) == 1
+            assert persisted_items[0].id == seeded_item_id
+            persisted_sightings = session.scalars(select(DiscoveredItemSource)).all()
+            assert len(persisted_sightings) == 1
+            assert persisted_sightings[0].item_id == seeded_item_id
+    finally:
+        eng2.dispose()
+
+
+def test_source_name_length_validation_and_casefold_expansion() -> None:
+    """Validate raw and normalized source names against MAX_SOURCE_NAME_LENGTH."""
+    eng, factory = _sqlite_session_factory()
+    executed_sql: list[str] = []
+
+    def _capture_sql(_conn, _cursor, statement, _params, _ctx, _executemany):
+        executed_sql.append(statement)
+
+    try:
+        with factory() as session:
+            repo = DiscoveryRepository(session)
+
+            # Exactly 255 characters succeeds.
+            ok_name = "S" * 255
+            summary = repo.record_discoveries([_make_record(source_name=ok_name)])
+            assert summary.new_item_count == 1
+            item = session.scalars(select(DiscoveredItem)).one()
+            assert item.first_source_name == ok_name
+            session.rollback()
+
+            executed_sql.clear()
+            event.listen(eng, "before_cursor_execute", _capture_sql)
+            try:
+                # 256 raw characters rejected before any DB transaction/SQL.
+                with (
+                    patch.object(
+                        session, "connection", wraps=session.connection
+                    ) as spy_conn,
+                    pytest.raises(PersistenceError, match="255"),
+                ):
+                    repo.record_discoveries([_make_record(source_name="A" * 256)])
+                spy_conn.assert_not_called()
+
+                # 128 'ß' chars expand to 256 via .casefold() -> rejected cleanly.
+                with (
+                    patch.object(
+                        session, "connection", wraps=session.connection
+                    ) as spy_conn,
+                    pytest.raises(PersistenceError, match="255"),
+                ):
+                    repo.record_discoveries([_make_record(source_name="ß" * 128)])
+                spy_conn.assert_not_called()
+            finally:
+                event.remove(eng, "before_cursor_execute", _capture_sql)
+
+            assert executed_sql == []
+            assert session.in_transaction() is False
+    finally:
+        eng.dispose()
+
+
+def test_init_database_resolves_default_engine_dynamically(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """init_database(bind=None) reads current db_session.engine dynamically."""
+    from fomo_labs.database import session as db_session
+
+    dynamic_eng = create_database_engine("sqlite:///:memory:")
+    explicit_eng = create_database_engine("sqlite:///:memory:")
+    try:
+        monkeypatch.setattr(db_session, "engine", dynamic_eng)
+        init_database()
+
+        dyn_inspector = inspect(dynamic_eng)
+        assert dyn_inspector.has_table("discovered_items")
+        assert dyn_inspector.has_table("discovered_item_sources")
+
+        exp_inspector_before = inspect(explicit_eng)
+        assert not exp_inspector_before.has_table("discovered_items")
+
+        init_database(bind=explicit_eng)
+        exp_inspector_after = inspect(explicit_eng)
+        assert exp_inspector_after.has_table("discovered_items")
+        assert exp_inspector_after.has_table("discovered_item_sources")
+    finally:
+        dynamic_eng.dispose()
+        explicit_eng.dispose()

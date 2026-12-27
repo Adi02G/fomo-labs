@@ -24,9 +24,10 @@ from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import TypeDecorator
 
+from fomo_labs.database import session as db_session
 from fomo_labs.database.base import Base
-from fomo_labs.database.session import engine as default_engine
 
+MAX_SOURCE_NAME_LENGTH = 255
 _INIT_LOCK = threading.Lock()
 _INITIALIZED_ENGINES: WeakSet[Engine] = WeakSet()
 _MAX_INIT_ATTEMPTS = 3
@@ -118,7 +119,10 @@ class DiscoveredItem(Base):
     original_url: Mapped[str] = mapped_column(Text, nullable=False)
     title: Mapped[str] = mapped_column(Text, nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
-    first_source_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    first_source_name: Mapped[str] = mapped_column(
+        String(MAX_SOURCE_NAME_LENGTH),
+        nullable=False,
+    )
     first_source_type: Mapped[str] = mapped_column(String(64), nullable=False)
     category: Mapped[str] = mapped_column(String(64), nullable=False)
     content_type: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -181,8 +185,14 @@ class DiscoveredItemSource(Base):
         nullable=False,
         index=True,
     )
-    source_name: Mapped[str] = mapped_column(String(255), nullable=False)
-    normalized_source_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    source_name: Mapped[str] = mapped_column(
+        String(MAX_SOURCE_NAME_LENGTH),
+        nullable=False,
+    )
+    normalized_source_name: Mapped[str] = mapped_column(
+        String(MAX_SOURCE_NAME_LENGTH),
+        nullable=False,
+    )
     source_type: Mapped[str] = mapped_column(String(64), nullable=False)
     original_url_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     original_url: Mapped[str] = mapped_column(Text, nullable=False)
@@ -262,7 +272,7 @@ def init_database(bind: Engine | None = None) -> None:
     runs at most once per engine without import-time side effects. Failed
     initializations are never cached.
     """
-    target_engine = default_engine if bind is None else bind
+    target_engine = db_session.engine if bind is None else bind
     with _INIT_LOCK:
         if target_engine in _INITIALIZED_ENGINES:
             return

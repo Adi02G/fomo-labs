@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from fomo_labs.core.logging import get_logger
 from fomo_labs.database.models import (
+    MAX_SOURCE_NAME_LENGTH,
     DiscoveredItem,
     DiscoveredItemSource,
     is_sqlite_lock_error,
@@ -289,6 +290,13 @@ def _prepare_and_merge_batch(
         canon_hash = _sha256_hex(canonical_url)
         orig_hash = _sha256_hex(original_url)
         norm_source = normalize_source_name(item.source_name)
+        if (
+            len(item.source_name) > MAX_SOURCE_NAME_LENGTH
+            or len(norm_source) > MAX_SOURCE_NAME_LENGTH
+        ):
+            raise PersistenceError(
+                f"Source name must be at most {MAX_SOURCE_NAME_LENGTH} characters."
+            )
         published_utc = (
             _ensure_utc(item.published_at, field_name="published_at")
             if item.published_at is not None
@@ -613,7 +621,9 @@ class DiscoveryRepository:
                         )
                         .with_for_update()
                     )
-                    winner = self._session.scalars(winner_stmt).one()
+                    winner = self._session.scalars(winner_stmt).one_or_none()
+                    if winner is None:
+                        raise
                     status = _apply_cross_run_merge(
                         winner,
                         merged,
@@ -695,7 +705,9 @@ class DiscoveryRepository:
                             )
                             .with_for_update()
                         )
-                        winner_s = self._session.scalars(winner_s_stmt).one()
+                        winner_s = self._session.scalars(winner_s_stmt).one_or_none()
+                        if winner_s is None:
+                            raise
                         if winner_s.original_url != sighting.original_url:
                             raise PersistenceError(
                                 "Original URL hash collision detected in storage."
