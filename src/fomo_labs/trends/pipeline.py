@@ -2,8 +2,9 @@
 
 import time
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Literal, Protocol
 
 from pydantic import (
     AwareDatetime,
@@ -50,15 +51,26 @@ from fomo_labs.models import ContentItem, Source, SourceType
 from fomo_labs.trends.schemas import TrendConfig, TrendReport
 from fomo_labs.trends.scoring import score_trends
 
-SUPPORTED_SOURCE_TYPES: frozenset[SourceType] = frozenset(
-    {
-        SourceType.RSS,
-        SourceType.HACKER_NEWS,
-        SourceType.GITHUB,
-        SourceType.ARXIV,
-        SourceType.HUGGING_FACE,
-    }
-)
+
+class _CollectorFactory(Protocol):
+    def __call__(self, *, max_items: int) -> Collector: ...
+
+
+@dataclass(frozen=True)
+class _CollectorSpec:
+    factory: _CollectorFactory
+    default_max_items: int
+
+
+_COLLECTOR_SPECS: Mapping[SourceType, _CollectorSpec] = {
+    SourceType.RSS: _CollectorSpec(RSSCollector, RSS_DEFAULT_MAX_ITEMS),
+    SourceType.HACKER_NEWS: _CollectorSpec(HackerNewsCollector, HN_DEFAULT_MAX_ITEMS),
+    SourceType.GITHUB: _CollectorSpec(GitHubCollector, GITHUB_DEFAULT_MAX_ITEMS),
+    SourceType.ARXIV: _CollectorSpec(ArxivCollector, ARXIV_DEFAULT_MAX_ITEMS),
+    SourceType.HUGGING_FACE: _CollectorSpec(HuggingFaceCollector, HF_DEFAULT_MAX_ITEMS),
+}
+
+SUPPORTED_SOURCE_TYPES: frozenset[SourceType] = frozenset(_COLLECTOR_SPECS)
 
 MAX_SOURCES_PER_REQUEST = 10
 DEFAULT_MAX_ITEMS_PER_SOURCE = 30
@@ -104,17 +116,8 @@ def _normalize_utc(value: datetime | None) -> datetime:
 
 def _effective_source_cap(source_type: SourceType, requested_cap: int) -> int:
     """Return the effective per-source item cap respecting collector ceilings."""
-    if source_type == SourceType.RSS:
-        return min(requested_cap, RSS_DEFAULT_MAX_ITEMS)
-    if source_type == SourceType.HACKER_NEWS:
-        return min(requested_cap, HN_DEFAULT_MAX_ITEMS)
-    if source_type == SourceType.GITHUB:
-        return min(requested_cap, GITHUB_DEFAULT_MAX_ITEMS)
-    if source_type == SourceType.ARXIV:
-        return min(requested_cap, ARXIV_DEFAULT_MAX_ITEMS)
-    if source_type == SourceType.HUGGING_FACE:
-        return min(requested_cap, HF_DEFAULT_MAX_ITEMS)
-    return requested_cap
+    spec = _COLLECTOR_SPECS.get(source_type)
+    return requested_cap if spec is None else min(requested_cap, spec.default_max_items)
 
 
 def _map_collector_error(exc: CollectorError) -> tuple[str, str]:
@@ -215,21 +218,8 @@ def default_collectors(
         maximum=MAX_ITEMS_PER_SOURCE,
     )
     return {
-        SourceType.RSS: RSSCollector(
-            max_items=min(cap, RSS_DEFAULT_MAX_ITEMS),
-        ),
-        SourceType.HACKER_NEWS: HackerNewsCollector(
-            max_items=min(cap, HN_DEFAULT_MAX_ITEMS),
-        ),
-        SourceType.GITHUB: GitHubCollector(
-            max_items=min(cap, GITHUB_DEFAULT_MAX_ITEMS),
-        ),
-        SourceType.ARXIV: ArxivCollector(
-            max_items=min(cap, ARXIV_DEFAULT_MAX_ITEMS),
-        ),
-        SourceType.HUGGING_FACE: HuggingFaceCollector(
-            max_items=min(cap, HF_DEFAULT_MAX_ITEMS),
-        ),
+        source_type: spec.factory(max_items=min(cap, spec.default_max_items))
+        for source_type, spec in _COLLECTOR_SPECS.items()
     }
 
 
@@ -270,7 +260,7 @@ def run_discovery(
         sources: Configured ``Source`` entries. Duplicate entries are executed
             independently and tracked via ``source_index``.
         collectors: Optional extensible mapping of ``SourceType`` to ``Collector``
-            instances. Defaults to fresh RSS and Hacker News collectors.
+            instances. Defaults to fresh instances of all registered collectors.
         config: Optional ``TrendConfig`` passed verbatim to ``score_trends()``.
         max_items_per_source: Requested per-source cap (clamped downward to each
             built-in collector's own safety ceiling).

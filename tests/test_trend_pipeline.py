@@ -675,3 +675,51 @@ def test_pipeline_persistence_and_stored_history_integration() -> None:
                 )
     finally:
         eng.dispose()
+
+
+def test_normalization_reexports_and_acyclic_import_order() -> None:
+    """trends.dedup re-exports models.normalization; imports work in either order."""
+    import subprocess
+    import sys
+
+    from fomo_labs.models import normalization as models_norm
+    from fomo_labs.trends import dedup as trends_dedup
+
+    assert trends_dedup.canonicalize_url is models_norm.canonicalize_url
+    assert trends_dedup.normalize_source_name is models_norm.normalize_source_name
+    assert trends_dedup.item_sort_key is models_norm.item_sort_key
+    assert trends_dedup.ItemSortKey is models_norm.ItemSortKey
+
+    for snippet in (
+        "import fomo_labs.database; import fomo_labs.trends",
+        "import fomo_labs.trends; import fomo_labs.database",
+    ):
+        proc = subprocess.run(
+            [sys.executable, "-c", snippet],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+
+
+def test_collector_specs_order_caps_and_supported_types_parity() -> None:
+    """_COLLECTOR_SPECS drives SUPPORTED_SOURCE_TYPES, order, and cap clamping."""
+    from fomo_labs.trends import pipeline
+
+    collectors = default_collectors(50)
+    expected_order = [
+        SourceType.RSS,
+        SourceType.HACKER_NEWS,
+        SourceType.GITHUB,
+        SourceType.ARXIV,
+        SourceType.HUGGING_FACE,
+    ]
+    assert list(collectors.keys()) == expected_order
+    assert frozenset(expected_order) == pipeline.SUPPORTED_SOURCE_TYPES
+    assert [
+        collectors[st].max_items  # type: ignore[attr-defined]
+        for st in expected_order
+    ] == [50, 30, 30, 25, 25]
+    assert pipeline._effective_source_cap(SourceType.ARXIV, 50) == 25
+    assert pipeline._effective_source_cap(SourceType.REDDIT, 12) == 12

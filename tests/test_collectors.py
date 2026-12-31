@@ -890,3 +890,79 @@ def test_rss_still_allows_absent_content_type_and_sanitizes_log_name(
     assert http_messages
     assert all("RSS\r\nFAKE" not in msg for msg in http_messages)
     assert any("RSS\\r\\nFAKE" in msg for msg in http_messages)
+
+
+def test_all_collectors_sanitize_source_name_in_logs(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Every collector escapes control characters in source.name log records."""
+    import logging
+
+    from fomo_labs.collectors import (
+        ArxivCollector,
+        GitHubCollector,
+        HackerNewsCollector,
+        HuggingFaceCollector,
+    )
+
+    def rss_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=SAMPLE_RSS_FEED)
+
+    # Enabled RSS feed exercises rss.py logger directly alongside http.py.
+    evil_rss = Source.model_construct(
+        name="RSS\r\nFAKE",
+        source_type=SourceType.RSS,
+        base_url=_make_source().base_url,
+        enabled=True,
+    )
+    with (
+        caplog.at_level(logging.DEBUG, logger="fomo_labs.collectors"),
+        _mock_client(rss_handler) as client,
+    ):
+        RSSCollector(client=client, resolver=_make_resolver()).collect(evil_rss)
+
+    rss_messages = [
+        rec.getMessage() for rec in caplog.records if rec.filename == "rss.py"
+    ]
+    assert rss_messages
+    assert all("RSS\r\nFAKE" not in msg for msg in rss_messages)
+    assert any("RSS\\r\\nFAKE" in msg for msg in rss_messages)
+
+    # Disabled sources across all 5 collectors must escape source.name cleanly.
+    cases = [
+        (RSSCollector(), SourceType.RSS, "https://feeds.example.com/rss.xml"),
+        (
+            ArxivCollector(),
+            SourceType.ARXIV,
+            "https://export.arxiv.org/api/query?search_query=cat:cs.AI",
+        ),
+        (
+            GitHubCollector(),
+            SourceType.GITHUB,
+            "https://api.github.com/search/repositories?q=python",
+        ),
+        (
+            HackerNewsCollector(),
+            SourceType.HACKER_NEWS,
+            "https://hacker-news.firebaseio.com/v0/topstories.json",
+        ),
+        (
+            HuggingFaceCollector(),
+            SourceType.HUGGING_FACE,
+            "https://huggingface.co/api/models",
+        ),
+    ]
+    for collector, source_type, url in cases:
+        caplog.clear()
+        evil_name = f"{source_type.value}\r\nINJECTED"
+        evil_src = Source.model_construct(
+            name=evil_name,
+            source_type=source_type,
+            base_url=url,
+            enabled=False,
+        )
+        with caplog.at_level(logging.DEBUG, logger="fomo_labs.collectors"):
+            assert collector.collect(evil_src) == []
+        assert caplog.records
+        assert evil_name not in caplog.text
+        assert f"{source_type.value}\\r\\nINJECTED" in caplog.text

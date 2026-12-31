@@ -40,7 +40,7 @@ from fomo_labs.collectors.http import (
     validate_timeout,
     validate_user_agent,
 )
-from fomo_labs.core.logging import get_logger
+from fomo_labs.core.logging import get_logger, sanitize_for_log
 from fomo_labs.models import (
     ContentCategory,
     ContentItem,
@@ -618,8 +618,12 @@ class ArxivCollector(Collector):
                 f"ArxivCollector only supports source_type 'arxiv', "
                 f"got '{source.source_type}'."
             )
+        safe_source_name = sanitize_for_log(source.name)
         if not source.enabled:
-            logger.debug("Skipping disabled arXiv source (source=%s).", source.name)
+            logger.debug(
+                "Skipping disabled arXiv source (source=%s).",
+                safe_source_name,
+            )
             return []
 
         params = _parse_arxiv_query_url(str(source.base_url))
@@ -663,7 +667,7 @@ class ArxivCollector(Collector):
         logger.info(
             "Collected %d papers from arXiv (source=%s, url=%s).",
             len(items),
-            source.name,
+            safe_source_name,
             sanitize_url_for_log(query_url),
         )
         return items
@@ -694,6 +698,7 @@ class ArxivCollector(Collector):
                 "arXiv payload root element must be an Atom <feed>."
             )
 
+        safe_source_name = sanitize_for_log(source.name)
         items: list[ContentItem] = []
         seen_base_ids: set[str] = set()
 
@@ -709,7 +714,7 @@ class ArxivCollector(Collector):
             if not title:
                 logger.warning(
                     "Skipping arXiv entry missing title (source=%s).",
-                    source.name,
+                    safe_source_name,
                 )
                 continue
 
@@ -717,7 +722,7 @@ class ArxivCollector(Collector):
             if paper_url is None or base_id is None:
                 logger.warning(
                     "Skipping arXiv entry missing valid abstract URL (source=%s).",
-                    source.name,
+                    safe_source_name,
                 )
                 continue
             if base_id in seen_base_ids:
@@ -743,7 +748,7 @@ class ArxivCollector(Collector):
             except ValidationError:
                 logger.warning(
                     "Skipping arXiv entry failing schema validation (source=%s).",
-                    source.name,
+                    safe_source_name,
                 )
                 continue
 

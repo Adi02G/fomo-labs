@@ -21,6 +21,11 @@ from fomo_labs.database.models import (
     is_sqlite_lock_error,
 )
 from fomo_labs.models import ContentCategory, ContentItem, ContentType, SourceType
+from fomo_labs.models.normalization import (
+    canonicalize_url,
+    item_sort_key,
+    normalize_source_name,
+)
 
 MAX_DESCRIPTION_LENGTH = 1000
 FINGERPRINT_VERSION = "v1"
@@ -270,14 +275,6 @@ def _prepare_and_merge_batch(
     records: Sequence[DiscoveryRecord],
 ) -> tuple[_MergedItem, ...]:
     """Validate, collapse, and deterministically merge records per canonical URL."""
-    # Deferred imports prevent a circular import between trends.__init__ (which
-    # imports trends.pipeline -> database.repository) and database.__init__.
-    from fomo_labs.trends.dedup import (
-        canonicalize_url,
-        item_sort_key,
-        normalize_source_name,
-    )
-
     groups: dict[str, list[_PreparedRecord]] = {}
     for record in records:
         item = record.item
@@ -555,8 +552,6 @@ class DiscoveryRepository:
         input_record_count: int,
         now_utc: datetime,
     ) -> PersistenceSummary:
-        from fomo_labs.trends.dedup import normalize_source_name
-
         conn = self._session.connection()
         dialect_name = conn.dialect.name
         is_sqlite = dialect_name == "sqlite"

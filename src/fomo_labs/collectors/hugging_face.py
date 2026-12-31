@@ -35,7 +35,7 @@ from fomo_labs.collectors.http import (
     validate_timeout,
     validate_user_agent,
 )
-from fomo_labs.core.logging import get_logger
+from fomo_labs.core.logging import get_logger, sanitize_for_log
 from fomo_labs.models import (
     ContentCategory,
     ContentItem,
@@ -629,10 +629,11 @@ class HuggingFaceCollector(Collector):
                 "HuggingFaceCollector only supports SourceType.HUGGING_FACE sources."
             )
 
+        safe_source_name = sanitize_for_log(source.name)
         if not source.enabled:
             logger.info(
                 "Skipping disabled Hugging Face source '%s'.",
-                source.name,
+                safe_source_name,
             )
             return []
 
@@ -677,7 +678,7 @@ class HuggingFaceCollector(Collector):
         logger.info(
             "Collected %d item(s) from Hugging Face source '%s' (%s).",
             len(items),
-            source.name,
+            safe_source_name,
             safe_url,
         )
         return items
@@ -691,6 +692,7 @@ class HuggingFaceCollector(Collector):
         limit: int,
     ) -> list[ContentItem]:
         """Convert validated JSON entries into deduplicated ContentItem instances."""
+        safe_source_name = sanitize_for_log(source_name)
         items: list[ContentItem] = []
         seen_ids: set[str] = set()
 
@@ -700,7 +702,7 @@ class HuggingFaceCollector(Collector):
             if not isinstance(entry, Mapping):
                 logger.warning(
                     "Skipping non-object entry from Hugging Face source '%s'.",
-                    source_name,
+                    safe_source_name,
                 )
                 continue
 
@@ -714,7 +716,7 @@ class HuggingFaceCollector(Collector):
             if repo_id is None:
                 logger.warning(
                     "Skipping Hugging Face entry with invalid repo id from '%s'.",
-                    source_name,
+                    safe_source_name,
                 )
                 continue
 
@@ -732,7 +734,7 @@ class HuggingFaceCollector(Collector):
             if page_url is None:
                 logger.warning(
                     "Skipping Hugging Face entry with unsafe page URL from '%s'.",
-                    source_name,
+                    safe_source_name,
                 )
                 continue
 
@@ -754,7 +756,7 @@ class HuggingFaceCollector(Collector):
             except ValidationError:
                 logger.warning(
                     "Skipping Hugging Face entry failing schema validation from '%s'.",
-                    source_name,
+                    safe_source_name,
                 )
                 continue
 

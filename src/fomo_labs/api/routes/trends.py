@@ -106,7 +106,10 @@ class TrendDiscoveryRequest(BaseModel):
     sources: list[Source] = Field(
         min_length=1,
         max_length=MAX_SOURCES_PER_REQUEST,
-        description="Configured RSS/Atom or Hacker News sources to collect from.",
+        description=(
+            "Configured sources to collect from "
+            "(supported types: arXiv, GitHub, Hacker News, Hugging Face, RSS/Atom)."
+        ),
     )
     config: TrendConfig = Field(
         default_factory=TrendConfig,

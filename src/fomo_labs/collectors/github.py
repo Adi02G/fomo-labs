@@ -38,7 +38,7 @@ from fomo_labs.collectors.http import (
     validate_user_agent,
 )
 from fomo_labs.core.config import settings
-from fomo_labs.core.logging import get_logger
+from fomo_labs.core.logging import get_logger, sanitize_for_log
 from fomo_labs.models import (
     ContentCategory,
     ContentItem,
@@ -485,10 +485,11 @@ class GitHubCollector(Collector):
                 "GitHubCollector only supports source_type 'github', "
                 f"got '{source.source_type}'."
             )
+        safe_source_name = sanitize_for_log(source.name)
         if not source.enabled:
             logger.debug(
                 "Skipping disabled GitHub source (source=%s).",
-                source.name,
+                safe_source_name,
             )
             return []
 
@@ -579,7 +580,7 @@ class GitHubCollector(Collector):
                 logger.warning(
                     "GitHub rate limit reached (source=%s, status=%d, "
                     "remaining=%s, reset_at=%s, retry_after=%s).",
-                    source.name,
+                    safe_source_name,
                     response.status_code,
                     remaining,
                     effective_reset_at.isoformat() if effective_reset_at else None,
@@ -639,7 +640,7 @@ class GitHubCollector(Collector):
                 logger.warning(
                     "Stopping GitHub pagination early because "
                     "X-RateLimit-Remaining is 0 (source=%s, reset_at=%s).",
-                    source.name,
+                    safe_source_name,
                     reset_at.isoformat() if reset_at else None,
                 )
                 break
@@ -649,7 +650,7 @@ class GitHubCollector(Collector):
         logger.info(
             "Collected %d repositories from GitHub (source=%s, url=%s, pages=%d).",
             len(items),
-            source.name,
+            safe_source_name,
             sanitize_url_for_log(str(source.base_url)),
             pages_fetched,
         )
@@ -663,10 +664,11 @@ class GitHubCollector(Collector):
         seen_repo_ids: set[int],
     ) -> ContentItem | None:
         """Convert one GitHub repository object into a validated ContentItem."""
+        safe_source_name = sanitize_for_log(source.name)
         if not isinstance(raw_repo, Mapping):
             logger.warning(
                 "Skipping non-object GitHub repository entry (source=%s).",
-                source.name,
+                safe_source_name,
             )
             return None
 
@@ -674,7 +676,7 @@ class GitHubCollector(Collector):
         if isinstance(repo_id, bool) or not isinstance(repo_id, int) or repo_id <= 0:
             logger.warning(
                 "Skipping GitHub repository with invalid id (source=%s).",
-                source.name,
+                safe_source_name,
             )
             return None
         if repo_id in seen_repo_ids:
@@ -683,21 +685,21 @@ class GitHubCollector(Collector):
         if raw_repo.get("private") is True or raw_repo.get("disabled") is True:
             logger.debug(
                 "Skipping private or disabled GitHub repo (source=%s, id=%d).",
-                source.name,
+                safe_source_name,
                 repo_id,
             )
             return None
         if not self.include_forks and raw_repo.get("fork") is True:
             logger.debug(
                 "Skipping forked GitHub repo (source=%s, id=%d).",
-                source.name,
+                safe_source_name,
                 repo_id,
             )
             return None
         if not self.include_archived and raw_repo.get("archived") is True:
             logger.debug(
                 "Skipping archived GitHub repo (source=%s, id=%d).",
-                source.name,
+                safe_source_name,
                 repo_id,
             )
             return None
@@ -707,7 +709,7 @@ class GitHubCollector(Collector):
         if not title:
             logger.warning(
                 "Skipping GitHub repository missing full_name (source=%s, id=%d).",
-                source.name,
+                safe_source_name,
                 repo_id,
             )
             return None
@@ -717,7 +719,7 @@ class GitHubCollector(Collector):
         if html_url is None:
             logger.warning(
                 "Skipping GitHub repository with invalid html_url (source=%s, id=%d).",
-                source.name,
+                safe_source_name,
                 repo_id,
             )
             return None
@@ -740,7 +742,7 @@ class GitHubCollector(Collector):
             logger.warning(
                 "Skipping GitHub repository failing schema validation "
                 "(source=%s, id=%d).",
-                source.name,
+                safe_source_name,
                 repo_id,
             )
             return None
