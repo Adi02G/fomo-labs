@@ -15,9 +15,9 @@ The long-term objective is to build a complete system for:
 - Community interaction assistance.
 - Content analytics.
 
-The project is currently in **Phase 1: Foundation and Architecture**.
+The project is currently at **Phase 2 complete (on `phase-2-discovery`, commit `abc4ead`, pending merge to `master`)**, preparing for **Phase 3: Engagement and Popularity Intelligence**.
 
-Do not assume that planned features already exist.
+Do not assume that planned features (Phases 3–10) already exist.
 
 ## 2. Core Development Principles
 
@@ -43,8 +43,10 @@ Use the following technologies unless an architectural decision is explicitly ch
 - SQLAlchemy 2.x
 - Pydantic 2.x
 - Pydantic Settings
+- HTTPX
+- defusedxml
 - SQLite initially
-- PostgreSQL as a future database option
+- PostgreSQL as a future database option (mock-tested only; not yet live-verified)
 - Ollama for local LLM execution
 - Pytest for automated tests
 - Ruff for formatting and linting
@@ -60,17 +62,25 @@ Use a modular monolith architecture.
 
 Keep responsibilities separated:
 
-- `api/`: HTTP endpoints and request handling.
-- `core/`: Configuration, logging, exceptions, and shared infrastructure.
-- `models/`: Pydantic schemas and domain models.
-- `database/`: Database engine, sessions, persistence, and repositories.
-- `providers/`: External and local AI provider integrations.
-- `collectors/`: Data-source integrations.
-- `agents/`: Research, reasoning, analysis, and orchestration.
-- `content/`: Content strategy, generation, and quality checks.
-- `design/`: Visual and graphic generation.
-- `publishing/`: Social platform integrations and publishing workflows.
-- `analytics/`: Performance analysis and reporting.
+- `api/`: HTTP endpoints and request handling (`health.py`, `trends.py`).
+- `core/`: Configuration, logging, `sanitize_for_log()`, and shared infrastructure.
+- `models/`: Standalone Pydantic schemas, enums, and pure shared normalization (`normalization.py`).
+- `database/`: Database engine, sessions, SQLAlchemy persistence models, lazy initialization, and repositories.
+- `providers/`: External and local AI provider integrations (`providers/llm/`).
+- `collectors/`: Collector ABC, shared HTTP/SSRF safety (`http.py`), and source integrations (`rss.py`, `hacker_news.py`, `github.py`, `arxiv.py`, `hugging_face.py`).
+- `trends/`: Clustering (`dedup.py`), deterministic scoring (`scoring.py`), schemas, and discovery orchestration (`pipeline.py` with `_COLLECTOR_SPECS`).
+- `agents/`: Planned — research, reasoning, analysis, and orchestration.
+- `content/`: Planned — content strategy, generation, and quality checks.
+- `design/`: Planned — visual and graphic generation.
+- `publishing/`: Planned — social platform integrations and publishing workflows.
+- `analytics/`: Planned — performance analysis and reporting.
+
+Keep the dependency graph strictly acyclic:
+
+- `models/` must not import `database`, `collectors`, `trends`, `providers`, or `api`.
+- `database/` must not import `trends` (use `fomo_labs.models.normalization` for shared URL/source/sort helpers).
+- `collectors/base.py` and `providers/llm/base.py` must not import HTTP or vendor SDKs.
+- Register new built-in collectors in `_COLLECTOR_SPECS` inside `trends/pipeline.py`.
 
 Do not place all application logic in one file.
 
@@ -118,7 +128,13 @@ Use Pydantic 2.x conventions.
 - Ensure database sessions are properly closed.
 - Design schemas so that future PostgreSQL support remains practical.
 - Do not delete or overwrite user data during migrations or tests.
-- Introduce Alembic when schema migration complexity justifies it.
+- Use `UTCDateTime` for persisted timestamps so values stay UTC-aware across SQLite and PostgreSQL.
+- Validate both raw and Unicode `.casefold()`-normalized source names against `MAX_SOURCE_NAME_LENGTH` (`255`).
+- Keep `init_database()` lazy, thread-safe, and free of import-time DDL; never cache failed initialization.
+- Enforce the idle-session contract for `DiscoveryRepository.record_discoveries()` (non-empty batches); return zero-SQL `persisted=False` for empty batches.
+- On SQLite, acquire `BEGIN IMMEDIATE` on the exact enlisted `Session` connection with bounded lock retries; on PostgreSQL, lock in sorted order with `SELECT ... FOR UPDATE` and preserve non-unique `IntegrityError` failures via `.one_or_none()`.
+- Keep persistence opt-in by default on discovery API/pipeline calls (`persist_results=False`, `use_stored_history=False`).
+- Introduce Alembic when schema migration complexity justifies it (planned before Phase 3 schema evolution).
 
 ## 8. AI and LLM Integration Rules
 
@@ -161,13 +177,16 @@ Do not make tests dependent on paid APIs or unreliable external services.
 
 Before considering a task complete, run relevant tests.
 
-Preferred commands:
+Preferred commands (Windows PowerShell):
 
 ```powershell
-pytest -v
-ruff check .
-ruff format --check .
+.\venv\Scripts\python.exe -m pytest -q
+.\venv\Scripts\ruff.exe check .
+.\venv\Scripts\ruff.exe format --check .
+git diff --check
 ```
+
+Note: FastAPI `TestClient` tests can hang inside restricted Windows sandboxes due to loopback socketpair binding; run `pytest` in a standard PowerShell terminal when needed.
 
 If a command fails, investigate and report the failure rather than claiming success.
 
@@ -182,15 +201,21 @@ If a command fails, investigate and report the failure rather than claiming succ
 - Respect API rate limits and external service terms.
 - Do not scrape platforms or automate accounts in violation of their policies.
 - Require explicit user authorization before publishing or sending messages.
-- Keep sensitive logs redacted.
+- Keep sensitive logs redacted (`SensitiveDataFilter`) and escape untrusted strings (including `source.name`) with `sanitize_for_log()` and URLs with `sanitize_url_for_log()`.
+- Route all collector HTTP traffic through `collectors/http.py` to enforce SSRF public-IP validation, per-hop redirect validation, Content-Type rules, bounded reads, and cooperative discovery deadlines.
+- Parse untrusted XML with `defusedxml` (`forbid_dtd`, `forbid_entities`, `forbid_external`).
+- Return sanitized generic HTTP `500` responses for unexpected and persistence errors — never leak raw SQL, stack traces, or credentials.
 
 ## 11. Git and File Management
 
+- Use one development branch per phase (e.g., `phase-2-discovery`); `master` is the stable integration branch.
 - Do not delete existing files without a clear reason.
 - Do not overwrite user work without permission.
 - Avoid large unrelated refactors.
 - Keep changes focused on the requested task.
-- Do not commit generated databases, secrets, virtual environments, or temporary files.
+- Do not commit generated databases, secrets, virtual environments, temporary files, or untracked review export artifacts (`task-2-*.txt`, `task-2.*.patch`).
+- Require explicit user approval before staging, committing, merging into `master`, pushing, or switching branches.
+- Stage files by explicit path (do not use `git add .` or `git add -A`).
 - Use meaningful commit messages when preparing commits.
 - Review the Git diff before proposing a commit.
 
@@ -215,21 +240,21 @@ For large tasks, divide the work into smaller steps and wait for approval before
 
 ## 13. Current Development Scope
 
-Current phase: **Phase 1 — Foundation and Architecture**
+Current state: **Phase 2 complete (pending merge to `master` from `phase-2-discovery`)**
 
-The initial scope includes:
+Implemented across Phases 1–2:
 
-- Central application configuration.
-- Database connection and session management.
-- Common Pydantic schemas.
-- SQLAlchemy base and persistence foundation.
-- Local Ollama provider abstraction.
-- FastAPI application and health endpoint.
-- Logging and exception handling.
-- Pytest setup.
-- Basic documentation.
+- Central application configuration (incl. optional `GITHUB_TOKEN`).
+- Logging, secret redaction, and control-character sanitization.
+- Common Pydantic schemas, enums, and pure shared normalization (`models/normalization.py`).
+- Shared HTTP/SSRF safety helper, cooperative discovery deadlines, and five collectors (RSS/Atom, Hacker News, GitHub, arXiv, Hugging Face).
+- Deterministic deduplication, Union-Find clustering, and trend scoring (recency, corroboration, continuous freshness, relevance; popularity explicitly unavailable).
+- SQLite discovery persistence (`discovered_items`, `discovered_item_sources`), fingerprint `v1`, lazy `init_database()`, and bounded `seen_history`.
+- FastAPI app with `GET /api/health`, `GET /api/info`, and synchronous `POST /api/trends/discover`.
+- Local `OllamaProvider` adapter (Python-only; no HTTP routes yet).
+- Offline Pytest suite (`655` passing tests at `abc4ead`) and Ruff configuration.
 
-Do not implement the complete discovery engine, content generation engine, visual engine, publishing system, or frontend dashboard during Phase 1 unless explicitly requested.
+Do not implement Phase 3+ features (popularity/engagement metrics, Alembic migrations, research agents, content generation, visual engine, frontend dashboard, publishing, or analytics) unless explicitly requested.
 
 ## 14. Communication Style
 

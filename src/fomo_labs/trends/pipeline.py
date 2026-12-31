@@ -1,8 +1,10 @@
 """Multi-source discovery orchestration wiring collectors into trend scoring."""
 
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Literal, Protocol
 
 from pydantic import (
     AwareDatetime,
@@ -25,21 +27,50 @@ from fomo_labs.collectors import (
     CollectorValidationError,
     GitHubCollector,
     HackerNewsCollector,
+    HuggingFaceCollector,
     RSSCollector,
 )
 from fomo_labs.collectors.arxiv import DEFAULT_MAX_ITEMS as ARXIV_DEFAULT_MAX_ITEMS
+from fomo_labs.collectors.base import CollectorDeadlineExceededError
 from fomo_labs.collectors.github import DEFAULT_MAX_ITEMS as GITHUB_DEFAULT_MAX_ITEMS
 from fomo_labs.collectors.hacker_news import DEFAULT_MAX_ITEMS as HN_DEFAULT_MAX_ITEMS
-from fomo_labs.collectors.http import sanitize_url_for_log
+from fomo_labs.collectors.http import (
+    discovery_deadline,
+    sanitize_url_for_log,
+    validate_timeout,
+)
+from fomo_labs.collectors.hugging_face import DEFAULT_MAX_ITEMS as HF_DEFAULT_MAX_ITEMS
 from fomo_labs.collectors.rss import DEFAULT_MAX_ITEMS as RSS_DEFAULT_MAX_ITEMS
-from fomo_labs.core.logging import get_logger
+from fomo_labs.core.logging import get_logger, sanitize_for_log
+from fomo_labs.database.repository import (
+    DiscoveryRecord,
+    DiscoveryRepository,
+    PersistenceSummary,
+)
 from fomo_labs.models import ContentItem, Source, SourceType
 from fomo_labs.trends.schemas import TrendConfig, TrendReport
 from fomo_labs.trends.scoring import score_trends
 
-SUPPORTED_SOURCE_TYPES: frozenset[SourceType] = frozenset(
-    {SourceType.RSS, SourceType.HACKER_NEWS, SourceType.GITHUB, SourceType.ARXIV}
-)
+
+class _CollectorFactory(Protocol):
+    def __call__(self, *, max_items: int) -> Collector: ...
+
+
+@dataclass(frozen=True)
+class _CollectorSpec:
+    factory: _CollectorFactory
+    default_max_items: int
+
+
+_COLLECTOR_SPECS: Mapping[SourceType, _CollectorSpec] = {
+    SourceType.RSS: _CollectorSpec(RSSCollector, RSS_DEFAULT_MAX_ITEMS),
+    SourceType.HACKER_NEWS: _CollectorSpec(HackerNewsCollector, HN_DEFAULT_MAX_ITEMS),
+    SourceType.GITHUB: _CollectorSpec(GitHubCollector, GITHUB_DEFAULT_MAX_ITEMS),
+    SourceType.ARXIV: _CollectorSpec(ArxivCollector, ARXIV_DEFAULT_MAX_ITEMS),
+    SourceType.HUGGING_FACE: _CollectorSpec(HuggingFaceCollector, HF_DEFAULT_MAX_ITEMS),
+}
+
+SUPPORTED_SOURCE_TYPES: frozenset[SourceType] = frozenset(_COLLECTOR_SPECS)
 
 MAX_SOURCES_PER_REQUEST = 10
 DEFAULT_MAX_ITEMS_PER_SOURCE = 30
@@ -47,6 +78,8 @@ MAX_ITEMS_PER_SOURCE = 50
 DEFAULT_MAX_TOTAL_ITEMS = 500
 MAX_TOTAL_ITEMS = 500
 MAX_SEEN_HISTORY_ITEMS = 500
+DEFAULT_DISCOVERY_DEADLINE_SECONDS = 60.0
+MAX_DISCOVERY_DEADLINE_SECONDS = 300.0
 
 DiscoveryStatus = Literal["ok", "partial", "failed", "empty"]
 SourceOutcomeStatus = Literal["ok", "failed", "skipped", "unsupported"]
@@ -83,15 +116,8 @@ def _normalize_utc(value: datetime | None) -> datetime:
 
 def _effective_source_cap(source_type: SourceType, requested_cap: int) -> int:
     """Return the effective per-source item cap respecting collector ceilings."""
-    if source_type == SourceType.RSS:
-        return min(requested_cap, RSS_DEFAULT_MAX_ITEMS)
-    if source_type == SourceType.HACKER_NEWS:
-        return min(requested_cap, HN_DEFAULT_MAX_ITEMS)
-    if source_type == SourceType.GITHUB:
-        return min(requested_cap, GITHUB_DEFAULT_MAX_ITEMS)
-    if source_type == SourceType.ARXIV:
-        return min(requested_cap, ARXIV_DEFAULT_MAX_ITEMS)
-    return requested_cap
+    spec = _COLLECTOR_SPECS.get(source_type)
+    return requested_cap if spec is None else min(requested_cap, spec.default_max_items)
 
 
 def _map_collector_error(exc: CollectorError) -> tuple[str, str]:
@@ -157,6 +183,7 @@ class DiscoveryReport(BaseModel):
     truncated: bool
     source_outcomes: tuple[SourceOutcome, ...]
     report: TrendReport
+    persistence: PersistenceSummary | None = None
 
     @field_validator("reference_time", mode="after")
     @classmethod
@@ -191,18 +218,8 @@ def default_collectors(
         maximum=MAX_ITEMS_PER_SOURCE,
     )
     return {
-        SourceType.RSS: RSSCollector(
-            max_items=min(cap, RSS_DEFAULT_MAX_ITEMS),
-        ),
-        SourceType.HACKER_NEWS: HackerNewsCollector(
-            max_items=min(cap, HN_DEFAULT_MAX_ITEMS),
-        ),
-        SourceType.GITHUB: GitHubCollector(
-            max_items=min(cap, GITHUB_DEFAULT_MAX_ITEMS),
-        ),
-        SourceType.ARXIV: ArxivCollector(
-            max_items=min(cap, ARXIV_DEFAULT_MAX_ITEMS),
-        ),
+        source_type: spec.factory(max_items=min(cap, spec.default_max_items))
+        for source_type, spec in _COLLECTOR_SPECS.items()
     }
 
 
@@ -231,6 +248,11 @@ def run_discovery(
     max_total_items: int = DEFAULT_MAX_TOTAL_ITEMS,
     reference_time: datetime | None = None,
     seen_history: Sequence[ContentItem] | None = None,
+    deadline_seconds: float | None = DEFAULT_DISCOVERY_DEADLINE_SECONDS,
+    clock: Callable[[], float] = time.monotonic,
+    repository: DiscoveryRepository | None = None,
+    persist_results: bool = False,
+    use_stored_history: bool = False,
 ) -> DiscoveryReport:
     """Collect sequentially from sources, isolate failures, and score trends.
 
@@ -238,7 +260,7 @@ def run_discovery(
         sources: Configured ``Source`` entries. Duplicate entries are executed
             independently and tracked via ``source_index``.
         collectors: Optional extensible mapping of ``SourceType`` to ``Collector``
-            instances. Defaults to fresh RSS and Hacker News collectors.
+            instances. Defaults to fresh instances of all registered collectors.
         config: Optional ``TrendConfig`` passed verbatim to ``score_trends()``.
         max_items_per_source: Requested per-source cap (clamped downward to each
             built-in collector's own safety ceiling).
@@ -271,13 +293,46 @@ def run_discovery(
         raise ValueError(
             f"seen_history must contain at most {MAX_SEEN_HISTORY_ITEMS} entries."
         )
+    if not isinstance(persist_results, bool):
+        raise ValueError("persist_results must be a boolean.")
+    if not isinstance(use_stored_history, bool):
+        raise ValueError("use_stored_history must be a boolean.")
+    if (persist_results or use_stored_history) and repository is None:
+        raise ValueError(
+            "repository is required when persist_results or use_stored_history is True."
+        )
+    validated_deadline: float | None = None
+    if deadline_seconds is not None:
+        try:
+            validated_deadline = validate_timeout(deadline_seconds)
+        except ValueError as exc:
+            raise ValueError(
+                "deadline_seconds must be a finite number greater than 0."
+            ) from exc
+        if validated_deadline > MAX_DISCOVERY_DEADLINE_SECONDS:
+            raise ValueError(
+                "deadline_seconds must not exceed "
+                f"{MAX_DISCOVERY_DEADLINE_SECONDS} seconds."
+            )
 
     ref_utc = _normalize_utc(reference_time)
+    effective_seen_history: Sequence[ContentItem] | None
+    if seen_history is not None:
+        effective_seen_history = seen_history
+    elif use_stored_history:
+        assert repository is not None
+        effective_seen_history = repository.get_recent_seen_history(
+            limit=MAX_SEEN_HISTORY_ITEMS
+        )
+    else:
+        effective_seen_history = None
+
     active_collectors = (
         default_collectors(validated_source_cap) if collectors is None else collectors
     )
 
     combined_items: list[ContentItem] = []
+    persistence_records: list[DiscoveryRecord] = []
     outcomes: list[SourceOutcome] = []
     succeeded = 0
     failed = 0
@@ -285,59 +340,177 @@ def run_discovery(
     unsupported = 0
     any_truncated = False
 
-    for source_index, source in enumerate(sources):
-        sanitized_url = sanitize_url_for_log(str(source.base_url))
+    with discovery_deadline(validated_deadline, clock=clock) as active_deadline:
+        for source_index, source in enumerate(sources):
+            sanitized_url = sanitize_url_for_log(str(source.base_url))
+            safe_source_name = sanitize_for_log(source.name)
 
-        if not source.enabled:
-            skipped += 1
-            outcomes.append(
-                SourceOutcome(
-                    source_index=source_index,
-                    source_name=source.name,
-                    source_type=source.source_type,
-                    sanitized_url=sanitized_url,
-                    status="skipped",
-                    item_count=0,
-                    retained_item_count=0,
-                    truncated=False,
-                    error_code="disabled",
-                    message="Source is disabled.",
+            if not source.enabled:
+                skipped += 1
+                outcomes.append(
+                    SourceOutcome(
+                        source_index=source_index,
+                        source_name=source.name,
+                        source_type=source.source_type,
+                        sanitized_url=sanitized_url,
+                        status="skipped",
+                        item_count=0,
+                        retained_item_count=0,
+                        truncated=False,
+                        error_code="disabled",
+                        message="Source is disabled.",
+                    )
                 )
-            )
-            continue
+                continue
 
-        collector = active_collectors.get(source.source_type)
-        if collector is None:
-            unsupported += 1
-            outcomes.append(
-                SourceOutcome(
-                    source_index=source_index,
-                    source_name=source.name,
-                    source_type=source.source_type,
-                    sanitized_url=sanitized_url,
-                    status="unsupported",
-                    item_count=0,
-                    retained_item_count=0,
-                    truncated=False,
-                    error_code="unsupported_source_type",
-                    message="No collector is registered for this source type.",
+            collector = active_collectors.get(source.source_type)
+            if collector is None:
+                unsupported += 1
+                outcomes.append(
+                    SourceOutcome(
+                        source_index=source_index,
+                        source_name=source.name,
+                        source_type=source.source_type,
+                        sanitized_url=sanitized_url,
+                        status="unsupported",
+                        item_count=0,
+                        retained_item_count=0,
+                        truncated=False,
+                        error_code="unsupported_source_type",
+                        message="No collector is registered for this source type.",
+                    )
                 )
-            )
-            continue
+                continue
 
-        try:
-            collected = collector.collect(source)
-        except CollectorError as exc:
-            error_code, safe_message = _map_collector_error(exc)
-            failed += 1
-            logger.warning(
-                "Source collection failed (index=%d, source=%s, type=%s, "
-                "url=%s, error_code=%s).",
+            if active_deadline is not None and active_deadline.is_expired():
+                failed += 1
+                logger.warning(
+                    "Skipping source due to expired discovery deadline "
+                    "(index=%d, source=%s, type=%s, url=%s).",
+                    source_index,
+                    safe_source_name,
+                    source.source_type.value,
+                    sanitized_url,
+                )
+                outcomes.append(
+                    SourceOutcome(
+                        source_index=source_index,
+                        source_name=source.name,
+                        source_type=source.source_type,
+                        sanitized_url=sanitized_url,
+                        status="failed",
+                        item_count=0,
+                        retained_item_count=0,
+                        truncated=False,
+                        error_code="timeout",
+                        message="Discovery deadline exceeded.",
+                    )
+                )
+                continue
+
+            try:
+                collected = collector.collect(source)
+            except CollectorDeadlineExceededError as exc:
+                partial = exc.partial_items
+                item_count = len(partial)
+                effective_cap = _effective_source_cap(
+                    source.source_type, validated_source_cap
+                )
+                remaining_budget = max(0, validated_total_cap - len(combined_items))
+                retain_limit = min(effective_cap, remaining_budget)
+                retained = partial[:retain_limit]
+                retained_count = len(retained)
+                was_truncated = retained_count < item_count
+                if was_truncated:
+                    any_truncated = True
+                combined_items.extend(retained)
+                persistence_records.extend(
+                    DiscoveryRecord(item=item, source_type=source.source_type)
+                    for item in retained
+                )
+                failed += 1
+                logger.warning(
+                    "Source collection hit discovery deadline "
+                    "(index=%d, source=%s, type=%s, url=%s, partial_items=%d, "
+                    "retained=%d).",
+                    source_index,
+                    safe_source_name,
+                    source.source_type.value,
+                    sanitized_url,
+                    item_count,
+                    retained_count,
+                )
+                outcomes.append(
+                    SourceOutcome(
+                        source_index=source_index,
+                        source_name=source.name,
+                        source_type=source.source_type,
+                        sanitized_url=sanitized_url,
+                        status="failed",
+                        item_count=item_count,
+                        retained_item_count=retained_count,
+                        truncated=was_truncated,
+                        error_code="timeout",
+                        message="Discovery deadline exceeded.",
+                    )
+                )
+                continue
+            except CollectorError as exc:
+                error_code, safe_message = _map_collector_error(exc)
+                failed += 1
+                logger.warning(
+                    "Source collection failed (index=%d, source=%s, type=%s, "
+                    "url=%s, error_code=%s).",
+                    source_index,
+                    safe_source_name,
+                    source.source_type.value,
+                    sanitized_url,
+                    error_code,
+                )
+                outcomes.append(
+                    SourceOutcome(
+                        source_index=source_index,
+                        source_name=source.name,
+                        source_type=source.source_type,
+                        sanitized_url=sanitized_url,
+                        status="failed",
+                        item_count=0,
+                        retained_item_count=0,
+                        truncated=False,
+                        error_code=error_code,
+                        message=safe_message,
+                    )
+                )
+                continue
+
+            item_count = len(collected)
+            effective_cap = _effective_source_cap(
+                source.source_type, validated_source_cap
+            )
+            remaining_budget = max(0, validated_total_cap - len(combined_items))
+            retain_limit = min(effective_cap, remaining_budget)
+            retained = collected[:retain_limit]
+            retained_count = len(retained)
+            was_truncated = retained_count < item_count
+            if was_truncated:
+                any_truncated = True
+
+            combined_items.extend(retained)
+            persistence_records.extend(
+                DiscoveryRecord(item=item, source_type=source.source_type)
+                for item in retained
+            )
+            succeeded += 1
+            logger.info(
+                "Source collection succeeded (index=%d, source=%s, type=%s, "
+                "url=%s, items=%d, retained=%d, truncated=%s).",
                 source_index,
-                source.name,
+                safe_source_name,
                 source.source_type.value,
                 sanitized_url,
-                error_code,
+                item_count,
+                retained_count,
+                was_truncated,
             )
             outcomes.append(
                 SourceOutcome(
@@ -345,58 +518,24 @@ def run_discovery(
                     source_name=source.name,
                     source_type=source.source_type,
                     sanitized_url=sanitized_url,
-                    status="failed",
-                    item_count=0,
-                    retained_item_count=0,
-                    truncated=False,
-                    error_code=error_code,
-                    message=safe_message,
+                    status="ok",
+                    item_count=item_count,
+                    retained_item_count=retained_count,
+                    truncated=was_truncated,
                 )
             )
-            continue
-
-        item_count = len(collected)
-        effective_cap = _effective_source_cap(source.source_type, validated_source_cap)
-        remaining_budget = max(0, validated_total_cap - len(combined_items))
-        retain_limit = min(effective_cap, remaining_budget)
-        retained = collected[:retain_limit]
-        retained_count = len(retained)
-        was_truncated = retained_count < item_count
-        if was_truncated:
-            any_truncated = True
-
-        combined_items.extend(retained)
-        succeeded += 1
-        logger.info(
-            "Source collection succeeded (index=%d, source=%s, type=%s, "
-            "url=%s, items=%d, retained=%d, truncated=%s).",
-            source_index,
-            source.name,
-            source.source_type.value,
-            sanitized_url,
-            item_count,
-            retained_count,
-            was_truncated,
-        )
-        outcomes.append(
-            SourceOutcome(
-                source_index=source_index,
-                source_name=source.name,
-                source_type=source.source_type,
-                sanitized_url=sanitized_url,
-                status="ok",
-                item_count=item_count,
-                retained_item_count=retained_count,
-                truncated=was_truncated,
-            )
-        )
 
     trend_report = score_trends(
         combined_items,
         config=config,
         reference_time=ref_utc,
-        seen_history=seen_history,
+        seen_history=effective_seen_history,
     )
+    persistence_summary: PersistenceSummary | None = None
+    if persist_results:
+        assert repository is not None
+        persistence_summary = repository.record_discoveries(persistence_records)
+
     overall_status = _determine_overall_status(
         succeeded=succeeded,
         failed=failed,
@@ -414,4 +553,5 @@ def run_discovery(
         truncated=any_truncated,
         source_outcomes=tuple(outcomes),
         report=trend_report,
+        persistence=persistence_summary,
     )

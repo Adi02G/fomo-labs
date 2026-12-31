@@ -1026,3 +1026,81 @@ def test_four_source_pipeline_corroborates_arxiv_versions() -> None:
         "https://arxiv.org/abs/2612.12345v2",
     )
     assert paper_trend.signals[SignalName.CORROBORATION].score == 1.0
+
+
+def test_arxiv_rejects_missing_content_type() -> None:
+    """Official arXiv Atom API must return an explicit XML Content-Type."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=SAMPLE_ARXIV_ATOM)
+
+    with _mock_client(handler) as client:
+        collector = ArxivCollector(
+            min_request_interval_seconds=0.0,
+            throttle=_fast_throttle(),
+            client=client,
+            resolver=_make_resolver(),
+        )
+        with pytest.raises(CollectorFetchError, match="Unsupported feed Content-Type"):
+            collector.collect(_make_source())
+
+
+def test_arxiv_throttle_aborts_on_deadline_wait_and_cooldown() -> None:
+    """Throttle wait and cooldown respect active deadline and clean up tickets."""
+    from fomo_labs.collectors.base import CollectorDeadlineExceededError
+    from fomo_labs.collectors.http import discovery_deadline
+
+    # 1. Cooldown exceeding remaining deadline aborts without calling sleep().
+    fake = _FakeClock(start=0.0)
+    throttle = RequestThrottle(clock=fake.clock, sleep=fake.sleep)
+    with throttle.acquire(3.0):
+        fake.now = 0.0
+    fake.now = 0.5  # cooldown remaining = 2.5s
+
+    with (
+        discovery_deadline(1.0, clock=fake.clock),
+        pytest.raises(CollectorDeadlineExceededError),
+        throttle.acquire(3.0),
+    ):
+        raise AssertionError("Should not acquire when cooldown exceeds deadline")
+    assert fake.sleeps == []
+    assert throttle._in_flight is False
+    assert throttle._last_completed_at == pytest.approx(0.0)
+    with throttle._condition:
+        assert len(throttle._active_waiters) == 0
+
+    # 2. Waiter blocked behind an active holder aborts cleanly when deadline expires.
+    real_throttle = RequestThrottle(clock=time.monotonic, sleep=time.sleep)
+    a_entered = threading.Event()
+    release_a = threading.Event()
+    b_error: list[BaseException] = []
+
+    def holder() -> None:
+        with real_throttle.acquire(0.0):
+            a_entered.set()
+            assert release_a.wait(timeout=2.0)
+
+    def waiter() -> None:
+        try:
+            with (
+                discovery_deadline(0.08, clock=time.monotonic),
+                real_throttle.acquire(0.0),
+            ):
+                raise AssertionError("Waiter must time out before A releases")
+        except BaseException as exc:
+            b_error.append(exc)
+
+    t_a = threading.Thread(target=holder)
+    t_b = threading.Thread(target=waiter)
+    t_a.start()
+    assert a_entered.wait(timeout=2.0)
+    t_b.start()
+    t_b.join(timeout=2.0)
+    assert not t_b.is_alive()
+    assert len(b_error) == 1
+    assert isinstance(b_error[0], CollectorDeadlineExceededError)
+    release_a.set()
+    t_a.join(timeout=2.0)
+    assert real_throttle._in_flight is False
+    with real_throttle._condition:
+        assert len(real_throttle._active_waiters) == 0

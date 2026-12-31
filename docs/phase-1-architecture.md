@@ -1,5 +1,8 @@
 # Phase 1 Architecture Reference
 
+> [!NOTE]
+> **Historical snapshot:** This document preserves the original **Phase 1** foundation architecture (`v0.1.0`, initial foundation commit `a15e2da`). For the current Phase 2 implementation (collectors, HTTP security, trend scoring, discovery persistence, and `POST /api/trends/discover`), see [docs/phase-2-architecture.md](phase-2-architecture.md) and [README.md](../README.md).
+
 This document summarizes the **implemented** Phase 1 foundation modules in `src/fomo_labs/` (`v0.1.0`, initial foundation commit `a15e2da`). For installation, environment variables, and getting-started commands, see [README.md](../README.md).
 
 > **Scope note:** Only Phase 1 foundation components exist today. Collectors, agents, content pipelines, visual generation, publishing, analytics, and the frontend dashboard are planned for Phases 2–10.

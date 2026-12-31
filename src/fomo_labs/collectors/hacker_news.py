@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from fomo_labs.collectors.base import (
     Collector,
     CollectorConnectionError,
+    CollectorDeadlineExceededError,
     CollectorFetchError,
     CollectorParseError,
     CollectorTimeoutError,
@@ -25,6 +26,7 @@ from fomo_labs.collectors.http import (
     UrlPolicyFunc,
     clean_text,
     fetch_bounded_bytes,
+    get_active_deadline,
     sanitize_url_for_log,
     validate_external_http_url,
     validate_non_negative_int,
@@ -32,7 +34,7 @@ from fomo_labs.collectors.http import (
     validate_timeout,
     validate_user_agent,
 )
-from fomo_labs.core.logging import get_logger
+from fomo_labs.core.logging import get_logger, sanitize_for_log
 from fomo_labs.models import (
     ContentCategory,
     ContentItem,
@@ -263,10 +265,11 @@ class HackerNewsCollector(Collector):
                 "HackerNewsCollector only supports source_type 'hacker_news', "
                 f"got '{source.source_type}'."
             )
+        safe_source_name = sanitize_for_log(source.name)
         if not source.enabled:
             logger.debug(
                 "Skipping disabled Hacker News source (source=%s).",
-                source.name,
+                safe_source_name,
             )
             return []
 
@@ -291,7 +294,7 @@ class HackerNewsCollector(Collector):
         logger.info(
             "Collected %d items from Hacker News source (source=%s, url=%s).",
             len(items),
-            source.name,
+            safe_source_name,
             sanitize_url_for_log(final_url),
         )
         return items
@@ -303,6 +306,7 @@ class HackerNewsCollector(Collector):
         source_name: str,
     ) -> list[int]:
         """Validate, deduplicate (preserving order), and cap candidate story IDs."""
+        safe_source_name = sanitize_for_log(source_name)
         seen_ids: set[int] = set()
         candidate_ids: list[int] = []
 
@@ -310,7 +314,7 @@ class HackerNewsCollector(Collector):
             if not _is_strict_positive_int(raw_id):
                 logger.warning(
                     "Skipping invalid Hacker News item ID entry (source=%s).",
-                    source_name,
+                    safe_source_name,
                 )
                 continue
             if raw_id in seen_ids:
@@ -329,10 +333,18 @@ class HackerNewsCollector(Collector):
         source: Source,
     ) -> list[ContentItem]:
         """Fetch and normalize candidate items with consecutive-error circuit break."""
+        safe_source_name = sanitize_for_log(source.name)
         items: list[ContentItem] = []
         consecutive_errors = 0
 
         for item_id in candidate_ids:
+            active_deadline = get_active_deadline()
+            if active_deadline is not None and active_deadline.is_expired():
+                raise CollectorDeadlineExceededError(
+                    "Discovery deadline exceeded.",
+                    partial_items=items,
+                )
+
             item_path = f"/v0/item/{item_id}.json"
             item_url = f"{HN_API_SCHEME}://{HN_API_HOST}{item_path}"
             item_policy = _make_exact_path_policy(item_path)
@@ -348,11 +360,16 @@ class HackerNewsCollector(Collector):
                     raise CollectorParseError(
                         "Hacker News item response must be a JSON object or null."
                     )
+            except CollectorDeadlineExceededError as exc:
+                raise CollectorDeadlineExceededError(
+                    str(exc),
+                    partial_items=items,
+                ) from exc
             except CollectorValidationError:
                 logger.warning(
                     "Aborting Hacker News collection due to validation error "
                     "(source=%s, item_id=%d).",
-                    source.name,
+                    safe_source_name,
                     item_id,
                 )
                 raise
@@ -368,7 +385,7 @@ class HackerNewsCollector(Collector):
                     "error=%s).",
                     consecutive_errors,
                     self.max_consecutive_item_errors,
-                    source.name,
+                    safe_source_name,
                     item_id,
                     type(exc).__name__,
                 )
@@ -422,10 +439,11 @@ class HackerNewsCollector(Collector):
         source: Source,
     ) -> ContentItem | None:
         """Convert a validated HN item dict to ContentItem or None if skipped."""
+        safe_source_name = sanitize_for_log(source.name)
         if raw_item is None:
             logger.debug(
                 "Skipping null Hacker News item (source=%s, item_id=%d).",
-                source.name,
+                safe_source_name,
                 expected_id,
             )
             return None
@@ -433,7 +451,7 @@ class HackerNewsCollector(Collector):
         if raw_item.get("deleted") is True or raw_item.get("dead") is True:
             logger.debug(
                 "Skipping deleted or dead Hacker News item (source=%s, item_id=%d).",
-                source.name,
+                safe_source_name,
                 expected_id,
             )
             return None
@@ -442,7 +460,7 @@ class HackerNewsCollector(Collector):
         if not isinstance(item_type, str) or item_type not in _SUPPORTED_ITEM_TYPES:
             logger.debug(
                 "Skipping unsupported Hacker News item type (source=%s, item_id=%d).",
-                source.name,
+                safe_source_name,
                 expected_id,
             )
             return None
@@ -452,7 +470,7 @@ class HackerNewsCollector(Collector):
             logger.warning(
                 "Skipping Hacker News item with mismatched or invalid ID "
                 "(source=%s, expected_id=%d).",
-                source.name,
+                safe_source_name,
                 expected_id,
             )
             return None
@@ -466,7 +484,7 @@ class HackerNewsCollector(Collector):
         if not title:
             logger.warning(
                 "Skipping Hacker News item missing title (source=%s, item_id=%d).",
-                source.name,
+                safe_source_name,
                 expected_id,
             )
             return None
@@ -514,7 +532,7 @@ class HackerNewsCollector(Collector):
             logger.warning(
                 "Skipping Hacker News item failing schema validation "
                 "(source=%s, item_id=%d).",
-                source.name,
+                safe_source_name,
                 expected_id,
             )
             return None

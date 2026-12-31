@@ -29,7 +29,7 @@ from fomo_labs.collectors.http import (
     validate_timeout,
     validate_user_agent,
 )
-from fomo_labs.core.logging import get_logger
+from fomo_labs.core.logging import get_logger, sanitize_for_log
 from fomo_labs.models import (
     ContentCategory,
     ContentItem,
@@ -237,10 +237,11 @@ class RSSCollector(Collector):
                 f"RSSCollector only supports source_type 'rss', "
                 f"got '{source.source_type}'."
             )
+        safe_source_name = sanitize_for_log(source.name)
         if not source.enabled:
             logger.debug(
                 "Skipping disabled RSS source (source=%s).",
-                source.name,
+                safe_source_name,
             )
             return []
 
@@ -250,7 +251,7 @@ class RSSCollector(Collector):
         logger.info(
             "Collected %d items from RSS/Atom source (source=%s, url=%s).",
             len(items),
-            source.name,
+            safe_source_name,
             sanitize_url_for_log(final_url),
         )
         return items
@@ -387,10 +388,11 @@ class RSSCollector(Collector):
         published_at: datetime | None,
     ) -> ContentItem | None:
         """Build and validate a ContentItem, skipping malformed entries."""
+        safe_source_name = sanitize_for_log(source.name)
         if not title or not link:
             logger.warning(
                 "Skipping malformed feed entry missing title or valid URL (source=%s).",
-                source.name,
+                safe_source_name,
             )
             return None
 
@@ -407,6 +409,6 @@ class RSSCollector(Collector):
         except ValidationError:
             logger.warning(
                 "Skipping feed entry failing schema validation (source=%s).",
-                source.name,
+                safe_source_name,
             )
             return None

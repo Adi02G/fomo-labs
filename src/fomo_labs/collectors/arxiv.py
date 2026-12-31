@@ -20,6 +20,7 @@ from pydantic import ValidationError
 
 from fomo_labs.collectors.base import (
     Collector,
+    CollectorDeadlineExceededError,
     CollectorParseError,
     CollectorValidationError,
 )
@@ -31,6 +32,7 @@ from fomo_labs.collectors.http import (
     UrlPolicyFunc,
     clean_text,
     fetch_bounded_response,
+    get_active_deadline,
     sanitize_url_for_log,
     validate_external_http_url,
     validate_non_negative_int,
@@ -38,7 +40,7 @@ from fomo_labs.collectors.http import (
     validate_timeout,
     validate_user_agent,
 )
-from fomo_labs.core.logging import get_logger
+from fomo_labs.core.logging import get_logger, sanitize_for_log
 from fomo_labs.models import (
     ContentCategory,
     ContentItem,
@@ -134,6 +136,7 @@ class RequestThrottle:
     def acquire(self, min_interval_seconds: float) -> Iterator[None]:
         """Acquire exclusive request ownership in FIFO order after cooldown."""
         interval = _validate_non_negative_interval(min_interval_seconds)
+        deadline = get_active_deadline()
         ticket = object()
 
         with self._condition:
@@ -141,12 +144,32 @@ class RequestThrottle:
             try:
                 while True:
                     while self._active_waiters[0] is not ticket or self._in_flight:
-                        self._condition.wait()
+                        if deadline is None:
+                            self._condition.wait()
+                        else:
+                            remaining_wait = deadline.remaining()
+                            if remaining_wait <= 0.0:
+                                raise CollectorDeadlineExceededError(
+                                    "Discovery deadline exceeded."
+                                )
+                            self._condition.wait(timeout=remaining_wait)
+
+                    if deadline is not None and deadline.is_expired():
+                        raise CollectorDeadlineExceededError(
+                            "Discovery deadline exceeded."
+                        )
 
                     if interval > 0.0 and self._last_completed_at is not None:
                         elapsed = self._clock() - self._last_completed_at
                         if elapsed < interval:
                             remaining = interval - elapsed
+                            if (
+                                deadline is not None
+                                and remaining > deadline.remaining()
+                            ):
+                                raise CollectorDeadlineExceededError(
+                                    "Discovery deadline exceeded."
+                                )
                             # Release condition lock while sleeping; ticket stays
                             # at index 0 and _in_flight stays False so FIFO holds.
                             self._condition.release()
@@ -595,8 +618,12 @@ class ArxivCollector(Collector):
                 f"ArxivCollector only supports source_type 'arxiv', "
                 f"got '{source.source_type}'."
             )
+        safe_source_name = sanitize_for_log(source.name)
         if not source.enabled:
-            logger.debug("Skipping disabled arXiv source (source=%s).", source.name)
+            logger.debug(
+                "Skipping disabled arXiv source (source=%s).",
+                safe_source_name,
+            )
             return []
 
         params = _parse_arxiv_query_url(str(source.base_url))
@@ -626,6 +653,7 @@ class ArxivCollector(Collector):
             accept=ARXIV_ACCEPT_HEADER,
             allowed_content_types=_ALLOWED_CONTENT_TYPES,
             allow_xml_suffix=True,
+            allow_missing_content_type=False,
             resolver=self._resolver,
             url_policy=policy,
             redirect_url_policy=policy,
@@ -639,7 +667,7 @@ class ArxivCollector(Collector):
         logger.info(
             "Collected %d papers from arXiv (source=%s, url=%s).",
             len(items),
-            source.name,
+            safe_source_name,
             sanitize_url_for_log(query_url),
         )
         return items
@@ -670,6 +698,7 @@ class ArxivCollector(Collector):
                 "arXiv payload root element must be an Atom <feed>."
             )
 
+        safe_source_name = sanitize_for_log(source.name)
         items: list[ContentItem] = []
         seen_base_ids: set[str] = set()
 
@@ -685,7 +714,7 @@ class ArxivCollector(Collector):
             if not title:
                 logger.warning(
                     "Skipping arXiv entry missing title (source=%s).",
-                    source.name,
+                    safe_source_name,
                 )
                 continue
 
@@ -693,7 +722,7 @@ class ArxivCollector(Collector):
             if paper_url is None or base_id is None:
                 logger.warning(
                     "Skipping arXiv entry missing valid abstract URL (source=%s).",
-                    source.name,
+                    safe_source_name,
                 )
                 continue
             if base_id in seen_base_ids:
@@ -719,7 +748,7 @@ class ArxivCollector(Collector):
             except ValidationError:
                 logger.warning(
                     "Skipping arXiv entry failing schema validation (source=%s).",
-                    source.name,
+                    safe_source_name,
                 )
                 continue
 

@@ -1,5 +1,6 @@
 """Local Ollama implementation of the FOMO Labs LLMProvider interface."""
 
+import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -22,6 +23,19 @@ PROVIDER_NAME = "ollama"
 DEFAULT_TIMEOUT_SECONDS = 30.0
 
 logger = get_logger("providers.llm.ollama")
+
+
+def _validate_timeout(timeout: object) -> float:
+    """Validate that a timeout is a finite positive number (rejecting bool)."""
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+        raise ValueError("timeout must be greater than 0 and finite.")
+    try:
+        numeric = float(timeout)
+    except OverflowError as exc:
+        raise ValueError("timeout must be greater than 0 and finite.") from exc
+    if not math.isfinite(numeric) or numeric <= 0.0:
+        raise ValueError("timeout must be greater than 0 and finite.")
+    return numeric
 
 
 def _extract_chat_content(response: Any) -> tuple[str, str | None]:
@@ -106,12 +120,10 @@ class OllamaProvider(LLMProvider):
             raise ValueError("base_url must not be empty.")
         if not resolved_model or not resolved_model.strip():
             raise ValueError("model must not be empty.")
-        if isinstance(timeout, bool) or timeout <= 0:
-            raise ValueError("timeout must be greater than 0.")
+        self.timeout = _validate_timeout(timeout)
 
         self.base_url = resolved_base_url.strip()
         self.model = resolved_model.strip()
-        self.timeout = float(timeout)
         self._client = client
 
     def _get_client(self) -> ollama.Client:
