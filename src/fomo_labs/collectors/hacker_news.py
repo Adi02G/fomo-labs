@@ -85,7 +85,22 @@ def _parse_json_strict(payload: bytes) -> Any:
     except UnicodeDecodeError as exc:
         raise CollectorParseError("Hacker News response is not valid UTF-8.") from exc
     try:
-        return json.loads(text, parse_constant=_reject_json_constant)
+        result = json.loads(text, parse_constant=_reject_json_constant)
+        # Decoder recursion limits vary across Python builds and platforms.
+        pending = [(result, 0)]
+        while pending:
+            value, depth = pending.pop()
+            if not isinstance(value, (list, dict)):
+                continue
+            if depth >= 512:
+                raise ValueError("JSON nesting exceeds 512 levels")
+            children = value.values() if isinstance(value, dict) else value
+            pending.extend(
+                (child, depth + 1)
+                for child in children
+                if isinstance(child, (list, dict))
+            )
+        return result
     except (ValueError, RecursionError) as exc:
         raise CollectorParseError("Hacker News response is not valid JSON.") from exc
 

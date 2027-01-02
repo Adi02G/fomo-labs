@@ -324,10 +324,10 @@ fomo-labs/
 | Phase | Description | Status |
 |---|---|---|
 | 1 | Foundation and architecture | Complete |
-| 2 | Multi-source discovery, trend intelligence, and persistence | Complete on `phase-2-discovery` (pending merge to `master`) |
+| 2 | Multi-source discovery, trend intelligence, and persistence | Complete |
 | 3 | Engagement & popularity intelligence (incl. Alembic) | Planned |
-| 4 | Research and fact verification | Planned |
-| 5 | Content strategy and generation | Planned |
+| 4 | Research and fact verification | Implemented (`POST /api/research/verify`) |
+| 5 | Content strategy and generation | Implemented (`POST /api/content/generate`, `POST /api/content/review`) |
 | 6 | Editorial visual engine | Planned |
 | 7 | Dashboard and approvals | Planned |
 | 8 | Publishing and community management | Planned |
