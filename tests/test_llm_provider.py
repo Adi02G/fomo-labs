@@ -289,3 +289,32 @@ def test_provider_does_not_log_prompts_or_generated_responses(
         assert secret_prompt not in output
         assert secret_reply not in output
         assert "provider=ollama" in output
+
+
+@pytest.mark.parametrize(
+    "bad_timeout",
+    [
+        0,
+        -1,
+        -0.5,
+        True,
+        False,
+        "10",
+        float("nan"),
+        float("inf"),
+        float("-inf"),
+        10**400,
+    ],
+)
+def test_ollama_provider_rejects_invalid_timeout_values(
+    bad_timeout: object,
+) -> None:
+    """Timeout must reject bool, non-numeric, non-positive, NaN, inf, and overflow."""
+    with pytest.raises(ValueError, match="timeout must be greater than 0"):
+        OllamaProvider(timeout=bad_timeout)  # type: ignore[arg-type]
+
+
+def test_ollama_provider_accepts_valid_int_and_float_timeouts() -> None:
+    """Positive finite int and float timeout values are accepted as float."""
+    assert OllamaProvider(timeout=10).timeout == 10.0
+    assert OllamaProvider(timeout=0.5).timeout == 0.5

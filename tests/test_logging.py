@@ -18,6 +18,7 @@ from fomo_labs.core.logging import (
     configure_logging,
     get_logger,
     redact_sensitive_text,
+    sanitize_for_log,
 )
 
 
@@ -206,3 +207,11 @@ def test_configure_logging_rejects_invalid_options(
     """Invalid configuration arguments should raise clear ValueError exceptions."""
     with pytest.raises(ValueError, match=match):
         configure_logging(log_dir=tmp_path, **kwargs)  # type: ignore[arg-type]
+
+
+def test_sanitize_for_log_escapes_ascii_control_characters() -> None:
+    """Control chars are escaped so untrusted names cannot inject fake log lines."""
+    assert sanitize_for_log("Normal Source") == "Normal Source"
+    assert sanitize_for_log("Bad\r\nINFO fake\t\x00\x7f") == (
+        "Bad\\r\\nINFO fake\\t\\x00\\x7f"
+    )

@@ -1063,3 +1063,52 @@ def test_regression_validate_external_http_url_preserves_valid_urls() -> None:
         )
         == "https://example.com/news/item"
     )
+
+
+def test_hn_item_loop_stops_on_deadline_and_returns_partial_items() -> None:
+    """HN stops before next item on expired deadline and preserves collected items."""
+    from fomo_labs.collectors.base import CollectorDeadlineExceededError
+    from fomo_labs.collectors.http import discovery_deadline
+
+    fake_now = 0.0
+    fetched_paths: list[str] = []
+
+    def fake_clock() -> float:
+        return fake_now
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal fake_now
+        fetched_paths.append(request.url.path)
+        if request.url.path == "/v0/topstories.json":
+            return _json_response([1, 2, 3, 4])
+        item_id = int(request.url.path.split("/")[-1].removesuffix(".json"))
+        if item_id == 3:
+            fake_now = 5.0  # expire deadline while fetching item 3
+        return _json_response(
+            {
+                "id": item_id,
+                "type": "story",
+                "title": f"Story {item_id}",
+                "url": f"https://example.com/{item_id}",
+                "time": 1700000000,
+            }
+        )
+
+    with (
+        _mock_client(handler) as client,
+        discovery_deadline(4.0, clock=fake_clock),
+    ):
+        collector = HackerNewsCollector(client=client, resolver=_make_resolver())
+        with pytest.raises(CollectorDeadlineExceededError) as exc_info:
+            collector.collect(_make_source())
+
+    assert fetched_paths == [
+        "/v0/topstories.json",
+        "/v0/item/1.json",
+        "/v0/item/2.json",
+        "/v0/item/3.json",
+    ]
+    assert [item.title for item in exc_info.value.partial_items] == [
+        "Story 1",
+        "Story 2",
+    ]

@@ -13,6 +13,7 @@ from fomo_labs.collectors.base import (
 )
 from fomo_labs.collectors.github import GitHubCollector
 from fomo_labs.collectors.hacker_news import HackerNewsCollector
+from fomo_labs.collectors.hugging_face import HuggingFaceCollector
 from fomo_labs.collectors.rss import RSSCollector
 
 __all__ = [
@@ -27,6 +28,7 @@ __all__ = [
     "CollectorValidationError",
     "GitHubCollector",
     "HackerNewsCollector",
+    "HuggingFaceCollector",
     "RSSCollector",
     "RequestThrottle",
 ]

@@ -1,5 +1,7 @@
 """Offline HTTP validation and editorial workflow tests."""
 
+import logging
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -7,9 +9,22 @@ from fomo_labs.api import create_app
 
 
 @pytest.fixture
-def client():
-    with TestClient(create_app()) as test_client:
-        yield test_client
+def client(tmp_path, monkeypatch):
+    from fomo_labs.core.config import settings
+    from fomo_labs.core.logging import APP_LOGGER_NAME
+
+    monkeypatch.setattr(settings, "data_dir", tmp_path)
+    logger = logging.getLogger(APP_LOGGER_NAME)
+    monkeypatch.setattr(logger, "handlers", [])
+    monkeypatch.setattr(logger, "propagate", logger.propagate)
+    monkeypatch.setattr(logger, "level", logger.level)
+    try:
+        with TestClient(create_app()) as test_client:
+            yield test_client
+    finally:
+        for handler in logger.handlers:
+            if handler.name:
+                handler.close()
 
 
 @pytest.mark.parametrize("platform", ["linkedin", "x", "newsletter"])
